@@ -21,6 +21,9 @@ cat > "$helper/Contents/Info.plist" <<'PLIST'
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>GRImport connects to the camera over Bluetooth to activate its Wi-Fi for photo import.</string>
+    <key>NSLocationUsageDescription</key><string>macOS requires location permission to identify and restore your Wi-Fi network. GRImport does not record your location.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>macOS requires location permission to identify and restore your Wi-Fi network. GRImport does not record your location.</string>
     <key>NSLocalNetworkUsageDescription</key><string>GRImport uses your local network to read photos and thumbnails from your camera.</string>
 </dict>
 </plist>

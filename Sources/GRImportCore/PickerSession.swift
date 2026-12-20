@@ -21,9 +21,17 @@ public struct PickerSession: Sendable {
     public let captures: [CameraCapture]
     private let client: CameraClient
     private let identity: CameraIdentity
+    private let ensureLink: @Sendable () async throws -> Void
 
     public static func connect(client: CameraClient = CameraClient()) async throws -> PickerSession {
+        try await connect(client: client, expectedIdentity: nil)
+    }
+
+    static func connect(client: CameraClient, expectedIdentity: CameraIdentity?,
+                        ensureLink: @escaping @Sendable () async throws -> Void = {}) async throws -> PickerSession {
+        try await ensureLink()
         let identity = try await client.identity()
+        guard expectedIdentity == nil || expectedIdentity == identity else { throw CameraError.cameraChanged }
         var photos: [Photo] = []
         for storage in Storage.allCases {
             photos += try await client.list(storage).filter { LiveSelection.all.includes($0) }
@@ -36,7 +44,7 @@ public struct PickerSession: Sendable {
         let captures = grouped.map { key, files in
             CameraCapture(id: key, files: files.sorted { $0.filename < $1.filename })
         }.sorted { $0.id > $1.id }
-        return PickerSession(captures: captures, client: client, identity: identity)
+        return PickerSession(captures: captures, client: client, identity: identity, ensureLink: ensureLink)
     }
 
     public func thumbnail(captureID: String) async throws -> Data {
@@ -52,7 +60,8 @@ public struct PickerSession: Sendable {
 
     public func stage(captureIDs: Set<String>, format: LiveSelection.Format, into root: URL,
                       onProgress: @Sendable (Int, Int) async -> Void = { _, _ in },
-                      onFileProgress: @escaping @Sendable (Int, Int64, Int64?) -> Void = { _, _, _ in }) async throws -> URL {
+                      onFileProgress: @escaping @Sendable (Int, Int64, Int64?) -> Void = { _, _, _ in },
+                      onRetry: @Sendable (Int) async -> Void = { _ in }) async throws -> URL {
         let selected = captures.filter { captureIDs.contains($0.id) }
         guard !selected.isEmpty, selected.count == captureIDs.count else { throw CameraError.invalidResponse }
         let photos = selected.flatMap { $0.originals(format: format) }
@@ -67,13 +76,11 @@ public struct PickerSession: Sendable {
         defer { try? manager.removeItem(at: staging) }
         for (index, photo) in photos.enumerated() {
             try Task.checkCancellation()
-            try await checkCamera()
             let folder = staging.appendingPathComponent(photo.storage.rawValue)
                 .appendingPathComponent("DCIM").appendingPathComponent(photo.directory)
-            _ = try await client.download(photo, into: folder, onProgress: { received, expected in
+            try await transfer(photo, into: folder, onProgress: { received, expected in
                 onFileProgress(index, received, expected)
-            })
-            try await checkCamera()
+            }, onRetry: { await onRetry(index) })
             await onProgress(index + 1, photos.count)
         }
         try Task.checkCancellation()
@@ -81,7 +88,34 @@ public struct PickerSession: Sendable {
         return destination
     }
 
+    private func transfer(_ photo: Photo, into folder: URL,
+                          onProgress: @escaping @Sendable (Int64, Int64?) -> Void,
+                          onRetry: @Sendable () async -> Void) async throws {
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            var receipt: TransferReceipt?
+            do {
+                try await checkCamera()
+                receipt = try await client.download(photo, into: folder, onProgress: onProgress)
+                try await checkCamera()
+                return
+            } catch let error as URLError where attempt < 2 && Self.isRetryable(error) {
+                // The camera may have disconnected during the post-transfer
+                // identity check. Remove only this staged copy before retrying.
+                if let receipt { try FileManager.default.removeItem(at: receipt.file) }
+                try Task.checkCancellation()
+                await onRetry()
+                try await Task.sleep(for: .seconds(attempt + 1))
+            }
+        }
+    }
+
+    private static func isRetryable(_ error: URLError) -> Bool {
+        [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost].contains(error.code)
+    }
+
     private func checkCamera() async throws {
+        try await ensureLink()
         guard try await client.identity() == identity else { throw CameraError.cameraChanged }
     }
 }
