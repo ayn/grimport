@@ -1,0 +1,91 @@
+import Foundation
+import XCTest
+@testable import GRImportCore
+
+final class CameraTests: XCTestCase {
+    @MainActor
+    func testMockCameraListingAndDownloadPublishesOriginalOnce() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockCamera.self]
+        let client = CameraClient(configuration: configuration)
+        try await client.ping()
+        let photos = try await client.list(.internalMemory)
+        XCTAssertEqual(photos.count, 1)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let receipt = try await client.download(photos[0], into: directory)
+        XCTAssertEqual(try Data(contentsOf: receipt.file), MockCamera.raw)
+        XCTAssertEqual(receipt.bytes, Int64(MockCamera.raw.count))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [photos[0].filename])
+        do {
+            _ = try await client.download(photos[0], into: directory)
+            XCTFail("Existing original must not be overwritten")
+        } catch CameraError.existingFile { }
+    }
+
+    func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
+        let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
+        let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)
+        let cardFiles = try CameraClient.parseListing(listing, storage: .card)
+        XCTAssertEqual(internalFiles.count, 2)
+        XCTAssertNotEqual(internalFiles[0], cardFiles[0])
+        XCTAssertThrowsError(try Photo(storage: .card, directory: "../private", filename: "a.DNG"))
+        XCTAssertThrowsError(try Photo(storage: .card, directory: "100RICOH", filename: "../a.DNG"))
+        XCTAssertThrowsError(try Photo(storage: .card, directory: "100RICOH", filename: "a\\b.DNG"))
+    }
+
+    func testFileRequestIncludesStorageAndUsesReadOnlyMethod() throws {
+        let photo = try Photo(storage: .internalMemory, directory: "100RICOH", filename: "R0000001.DNG")
+        let request = CameraClient.fileRequest(photo, variant: .original)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.absoluteString, "http://192.168.0.1/v1/photos/100RICOH/R0000001.DNG?storage=in")
+        let thumbnail = CameraClient.fileRequest(photo, variant: .thumbnail)
+        XCTAssertTrue(thumbnail.url!.absoluteString.contains("size=thumb"))
+    }
+
+    func testRangeMustReturnExactRequestedBytes() throws {
+        XCTAssertTrue(CameraClient.validRange(status: 206, contentRange: "bytes 0-1023/9000", actualBytes: 1024))
+        XCTAssertFalse(CameraClient.validRange(status: 200, contentRange: nil, actualBytes: 1024))
+        XCTAssertFalse(CameraClient.validRange(status: 206, contentRange: "bytes 1-1024/9000", actualBytes: 1024))
+        XCTAssertFalse(CameraClient.validRange(status: 206, contentRange: "bytes 0-1023/9000", actualBytes: 1000))
+    }
+
+    func testOriginalMustHaveExpectedSignatureAndCompleteLength() throws {
+        let raw = Data([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0])
+        XCTAssertNoThrow(try CameraClient.validateOriginal(prefix: raw, filename: "a.DNG", length: 1000, expectedLength: 1000))
+        XCTAssertThrowsError(try CameraClient.validateOriginal(prefix: raw, filename: "a.DNG", length: 999, expectedLength: 1000))
+        XCTAssertThrowsError(try CameraClient.validateOriginal(prefix: Data([0xff, 0xd8, 0xff]), filename: "a.DNG", length: 1000, expectedLength: 1000))
+    }
+}
+
+private final class MockCamera: URLProtocol, @unchecked Sendable {
+    static let raw = Data([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 2, 3, 4])
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard request.httpMethod == "GET", request.url?.host == "192.168.0.1",
+              let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: CameraError.invalidResponse)
+            return
+        }
+        let bytes: Data
+        switch url.path {
+        case "/v1/ping": bytes = Data("{}".utf8)
+        case "/v1/photos":
+            bytes = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG"]}]}"#.utf8)
+        case "/v1/photos/100RICOH/R0000001.DNG": bytes = Self.raw
+        default:
+            client?.urlProtocol(self, didFailWithError: CameraError.invalidResponse)
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Length": String(bytes.count)])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: bytes)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() { }
+}
