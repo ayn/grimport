@@ -170,6 +170,22 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
     }
 
+    @MainActor
+    func testPickerRetriesTransientNetworkFailureWithoutPublishingPartialOriginal() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RetryStageCamera.self]
+        RetryStageCamera.reset()
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        let capture = try XCTUnwrap(session.captures.first)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let batch = try await session.stage(captureIDs: [capture.id], format: .raw, into: root)
+        XCTAssertEqual(RetryStageCamera.originalRequests, 2)
+        let original = batch.appendingPathComponent("sd1/DCIM/100RICOH/R0000001.DNG")
+        XCTAssertEqual(try Data(contentsOf: original), MockCamera.raw)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).count, 1)
+    }
+
     func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
         let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
         let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)
@@ -220,6 +236,8 @@ private class MockCamera: URLProtocol, @unchecked Sendable {
 
     func originalRequested() {}
 
+    func failOriginalRequest() -> Bool { false }
+
     func thumbnail(_ url: URL) -> Data? { nil }
 
     func listing(_ url: URL) -> Data {
@@ -251,6 +269,10 @@ private class MockCamera: URLProtocol, @unchecked Sendable {
                 bytes = Data(#"{"errCode":200,"size":13}"#.utf8)
             case "/v1/photos/100RICOH/R0000001.DNG", "/v1/photos/100RICOH/R0000002.DNG":
                 originalRequested()
+                if failOriginalRequest() {
+                    client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                    return
+                }
                 bytes = Self.raw
             default:
                 client?.urlProtocol(self, didFailWithError: CameraError.invalidResponse)
@@ -352,4 +374,20 @@ final class ProgressEvents: @unchecked Sendable {
     func values() -> [(bytes: Int64, expected: Int64?)] {
         lock.withLock { events }
     }
+}
+
+private final class RetryStageCamera: MockCamera, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var count = 0
+
+    static func reset() { lock.withLock { count = 0 } }
+    static var originalRequests: Int { lock.withLock { count } }
+
+    override func listing(_ url: URL) -> Data {
+        if url.query == "storage=in" { return Data(#"{"dirs":[]}"#.utf8) }
+        return super.listing(url)
+    }
+
+    override func originalRequested() { Self.lock.withLock { Self.count += 1 } }
+    override func failOriginalRequest() -> Bool { Self.lock.withLock { Self.count == 1 } }
 }

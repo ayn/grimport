@@ -11,14 +11,43 @@ struct GRImportPickerApp: App {
         Window("Import from Ricoh GR", id: "camera-picker") {
             PickerView(model: model)
                 .frame(minWidth: 620, minHeight: 460)
-                .task { await model.load() }
+                .task {
+                    delegate.cleanup = { await model.close() }
+                    delegate.needsCleanup = { model.needsCleanup }
+                    if CommandLine.arguments.contains("--scan-only") {
+                        await model.discoverCameras()
+                        let message = "Bluetooth scan finished; \(model.cameras.count) Ricoh camera(s). \(model.bluetoothDiagnosticState)\n"
+                        try? FileHandle.standardOutput.write(contentsOf: Data(message.utf8))
+                        if let error = model.connectionError {
+                            try? FileHandle.standardError.write(contentsOf: Data((error + "\n").utf8))
+                        }
+                        NSApp.terminate(nil)
+                    } else {
+                        await model.load()
+                    }
+                }
         }
         .defaultSize(width: 900, height: 660)
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var cleanup: (() async -> Void)?
+    var needsCleanup: (() -> Bool)?
+    private var terminating = false
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminating, needsCleanup?() == true, let cleanup else { return .terminateNow }
+        terminating = true
+        Task {
+            await cleanup()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }
 
 @MainActor
@@ -38,11 +67,23 @@ final class PickerModel {
     var total = 0
     var fileBytes: Int64 = 0
     var fileTotal: Int64?
+    var retrying = false
     var staged: URL?
+    var cameras: [BluetoothCamera] = []
+    var scanning = false
+    var connecting = false
+    var connectionError: String?
+    var connection: RicohConnection?
+    private var bluetooth: MacBluetoothTransport?
+    private var connectionTask: Task<Void, Never>?
     private var session: PickerSession?
     private var previewTask: Task<Void, Never>?
     private var transferTask: Task<Void, Never>?
     private var transferID: UUID?
+
+    var bluetoothDiagnosticState: String { bluetooth?.diagnosticState ?? "Bluetooth not initialized" }
+
+    var needsCleanup: Bool { connection != nil || staging || connecting }
 
     var visible: [CameraCapture] {
         captures.filter { !$0.originals(format: format).isEmpty }
@@ -60,7 +101,13 @@ final class PickerModel {
         await previewTask?.value
         defer { loading = false }
         do {
-            let connected = try await PickerSession.connect()
+            let connected: PickerSession
+            if let connection {
+                connected = try await connection.openPickerSession()
+            } else {
+                connected = try await PickerSession.connect()
+            }
+            try Task.checkCancellation()
             session = connected
             captures = connected.captures
             previews = [:]
@@ -70,6 +117,104 @@ final class PickerModel {
         } catch {
             self.error = "Connect your Mac to the camera’s Wi-Fi, then try again. \(error.localizedDescription)"
         }
+    }
+
+    func discoverCameras() async {
+        guard !scanning, !connecting, connection?.state != .connected else { return }
+        scanning = true
+        connectionError = nil
+        defer { scanning = false }
+        let transport = bluetooth ?? MacBluetoothTransport()
+        bluetooth = transport
+        do {
+            cameras = try await transport.discover()
+            if let saved = UserDefaults.standard.string(forKey: "rememberedCameraID"),
+               let id = UUID(uuidString: saved),
+               !cameras.contains(where: { $0.id == id }) {
+                cameras.append(BluetoothCamera(id: id, name: "Remembered Ricoh GR"))
+            }
+        } catch {
+            connectionError = error.localizedDescription
+        }
+    }
+
+    func connectCamera(_ camera: BluetoothCamera, automaticWiFi: Bool) {
+        guard !connecting, let bluetooth, connection?.state != .connected else { return }
+        connecting = true
+        connectionError = nil
+        previewTask?.cancel()
+        connectionTask = Task {
+            await previewTask?.value
+            session = nil
+            captures = []
+            previews = [:]
+            failedPreviews = []
+            selected = []
+            defer { connecting = false }
+            do {
+                let wifi = MacWiFiTransport()
+                if automaticWiFi {
+                    do { try await wifi.requestNetworkAccess() }
+                    catch ConnectionError.manualWiFiRequired {
+                        // Continue with Bluetooth and offer manual network joining.
+                    }
+                }
+                if let previous = connection { try await previous.disconnect() }
+                let managed = RicohConnection(ble: bluetooth, wifi: wifi)
+                connection = managed
+                try await managed.connect(to: camera, wake: true, automaticWiFi: automaticWiFi)
+                if managed.state == .connected {
+                    UserDefaults.standard.set(camera.id.uuidString, forKey: "rememberedCameraID")
+                    await load()
+                }
+            } catch {
+                connectionError = error.localizedDescription
+            }
+        }
+    }
+
+    func finishManualConnection(_ camera: BluetoothCamera) {
+        guard !connecting, let connection else { return }
+        connecting = true
+        connectionError = nil
+        connectionTask = Task {
+            defer { connecting = false }
+            do {
+                try await connection.finishManualConnection()
+                UserDefaults.standard.set(camera.id.uuidString, forKey: "rememberedCameraID")
+                await load()
+            } catch { connectionError = error.localizedDescription }
+        }
+    }
+
+    func close() async {
+        previewTask?.cancel()
+        transferTask?.cancel()
+        connectionTask?.cancel()
+        await previewTask?.value
+        await transferTask?.value
+        await connectionTask?.value
+        previewTask?.cancel()
+        await previewTask?.value
+        if let connection {
+            do { try await connection.disconnect() }
+            catch {
+                connectionError = error.localizedDescription
+                let alert = NSAlert()
+                alert.messageText = "Reconnect Wi-Fi"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        }
+        connection = nil
+    }
+
+    func disconnectCamera() async {
+        await close()
+        session = nil
+        captures = []
+        previews = [:]
+        selected = []
     }
 
     private func startPreviews() {
@@ -90,6 +235,10 @@ final class PickerModel {
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.failedPreviews.insert(capture.id)
+                    if error is ConnectionError || error is URLError || (error as? CameraError) == .cameraChanged {
+                        self?.error = "Camera connection interrupted. Reconnect and refresh to resume previews. \(error.localizedDescription)"
+                        return
+                    }
                 }
             }
         }
@@ -107,13 +256,14 @@ final class PickerModel {
         progress = 0
         fileBytes = 0
         fileTotal = nil
+        retrying = false
         total = selectedFileCount
         let ids = selected
         let format = format
         let id = UUID()
         transferID = id
         previewTask?.cancel()
-        transferTask = Task {
+        transferTask = Task { [self] in
             await previewTask?.value
             defer { staging = false }
             do {
@@ -125,12 +275,20 @@ final class PickerModel {
                         self.total = count
                         self.fileBytes = 0
                         self.fileTotal = nil
+                        self.retrying = false
                     }
                 }, onFileProgress: { index, bytes, expected in
                     Task { @MainActor in
                         guard self.staging, self.transferID == id, self.progress == index else { return }
                         self.fileBytes = max(self.fileBytes, bytes)
                         self.fileTotal = expected
+                        self.retrying = false
+                    }
+                }, onRetry: { _ in
+                    await MainActor.run {
+                        self.fileBytes = 0
+                        self.fileTotal = nil
+                        self.retrying = true
                     }
                 })
                 staged = batch
@@ -138,10 +296,15 @@ final class PickerModel {
                    CommandLine.arguments.indices.contains(index + 1) {
                     let result = URL(fileURLWithPath: CommandLine.arguments[index + 1])
                     try Data(batch.path.utf8).write(to: result, options: .withoutOverwriting)
-                    NSApp.terminate(nil)
+                    // Finish the transfer task before the application's async
+                    // termination hook waits for the connection cleanup.
+                    Task { [weak self] in
+                        await self?.transferTask?.value
+                        NSApp.terminate(nil)
+                    }
                 }
             } catch where Task.isCancelled {
-                startPreviews()
+                // The interrupted batch is removed by the session.
             } catch {
                 if let networkError = error as? URLError, [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains(networkError.code) {
                     self.error = "Camera connection interrupted. Reconnect its Wi-Fi and try again."
@@ -162,6 +325,7 @@ final class PickerModel {
 struct PickerView: View {
     @Bindable var model: PickerModel
     private let columns = [GridItem(.adaptive(minimum: 144), spacing: 12)]
+    @State private var showConnection = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -183,7 +347,9 @@ struct PickerView: View {
                 } description: {
                     Text(model.error ?? "Connect your Mac to the camera’s Wi-Fi.")
                 } actions: {
-                    Button("Try Again") { Task { await model.load() } }
+                    Button("Connect Camera") { showConnection = true }
+                        .buttonStyle(.borderedProminent)
+                    Button("Use Current Wi-Fi") { Task { await model.load() } }
                 }
             } else {
                 ScrollView {
@@ -199,6 +365,9 @@ struct PickerView: View {
             Divider()
             footer
         }
+        .sheet(isPresented: $showConnection) {
+            ConnectionPanel(model: model)
+        }
     }
 
     private var header: some View {
@@ -209,6 +378,11 @@ struct PickerView: View {
                 Text("\(model.visible.count) captures").foregroundStyle(.secondary)
             }
             Spacer()
+            if model.connection?.state == .connected {
+                Button("Disconnect") { Task { await model.disconnectCamera() } }
+            } else {
+                Button("Connect Camera") { showConnection = true }
+            }
             Picker("Format", selection: $model.format) {
                 Text("RAW + JPEG").tag(LiveSelection.Format.both)
                 Text("RAW only").tag(LiveSelection.Format.raw)
@@ -288,7 +462,7 @@ struct PickerView: View {
                         Text("\(formattedBytes(model.fileBytes)) of \(formattedBytes(expected))")
                     }
                 } else {
-                    Text("Connecting to the camera…").foregroundStyle(.secondary)
+                    Text(model.retrying ? "Retrying camera connection…" : "Connecting to the camera…").foregroundStyle(.secondary)
                 }
             }
             HStack {
@@ -307,5 +481,83 @@ struct PickerView: View {
             }
         }
         .padding(16)
+    }
+}
+
+
+struct ConnectionPanel: View {
+    @Bindable var model: PickerModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: BluetoothCamera?
+    @State private var automatic = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Connect a Ricoh GR IV").font(.title2.bold())
+            if model.scanning {
+                ProgressView("Looking for nearby cameras…")
+                    .frame(maxWidth: .infinity, minHeight: 110)
+            } else {
+                List(model.cameras, selection: $selected) { camera in
+                    Label(camera.name, systemImage: "camera").tag(camera)
+                }
+                .frame(height: 120)
+                .disabled(model.connecting || model.connection?.state == .waitingForManualWiFi)
+                if model.cameras.isEmpty {
+                    Text("Keep Wireless Communication enabled on the camera. For a first connection, confirm the pairing request on the camera and Mac.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Toggle("Join camera Wi-Fi automatically", isOn: $automatic)
+                .disabled(model.connecting || model.connection?.state == .waitingForManualWiFi)
+            if let connection = model.connection, connection.state == .waitingForManualWiFi {
+                Text("Join \(connection.networkName ?? "the camera network") in the Mac’s Wi-Fi menu, then continue.")
+                Button("Copy Wi-Fi Password") {
+                    if let password = connection.manualWiFiPassphrase() {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(password, forType: .string)
+                    }
+                }
+            } else if model.connecting, let state = model.connection?.state {
+                ProgressView(status(state))
+            }
+            if let error = model.connectionError { Text(error).foregroundStyle(.secondary) }
+            HStack {
+                Button("Scan Again") { Task { await model.discoverCameras() } }
+                    .disabled(model.scanning || model.connecting || model.connection?.state == .waitingForManualWiFi)
+                Spacer()
+                Button("Cancel") {
+                    Task { await model.disconnectCamera(); dismiss() }
+                }.keyboardShortcut(.cancelAction)
+                Button(model.connection?.state == .waitingForManualWiFi ? "Continue" : "Connect") {
+                    guard let selected else { return }
+                    if model.connection?.state == .waitingForManualWiFi {
+                        model.finishManualConnection(selected)
+                    } else {
+                        model.connectCamera(selected, automaticWiFi: automatic)
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(selected == nil || model.connecting || model.scanning)
+            }
+        }
+        .padding(20)
+        .frame(width: 470)
+        .task { await model.discoverCameras() }
+        .onChange(of: model.connection?.state) { _, state in
+            if state == .connected { dismiss() }
+        }
+        .interactiveDismissDisabled(model.connecting || model.connection?.state == .waitingForManualWiFi)
+    }
+
+    private func status(_ state: ConnectionState) -> String {
+        switch state {
+        case .connectingBluetooth, .reconnectingBluetooth: "Connecting over Bluetooth…"
+        case .wakingCamera: "Waking camera…"
+        case .activatingWiFi: "Activating camera Wi-Fi…"
+        case .joiningWiFi: "Joining camera Wi-Fi…"
+        case .verifying: "Verifying camera connection…"
+        default: "Connecting…"
+        }
     }
 }

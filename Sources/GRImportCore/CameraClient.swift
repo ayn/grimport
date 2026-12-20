@@ -155,6 +155,8 @@ public final class CameraClient: Sendable {
         configuration.urlCache = nil
         configuration.httpShouldSetCookies = false
         configuration.connectionProxyDictionary = [:]
+        configuration.httpMaximumConnectionsPerHost = 2
+        configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 300
         session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
@@ -209,6 +211,11 @@ public final class CameraClient: Sendable {
             throw CameraError.invalidResponse
         }
         return CameraIdentity(model: properties.model, serial: properties.serialNo)
+    }
+
+    func openStatusChannel() -> CameraStatusChannel {
+        let url = URL(string: "ws://192.168.0.1/v1/changes")!
+        return CameraStatusChannel(socket: session.webSocketTask(with: url))
     }
 
     public func thumbnailData(_ photo: Photo) async throws -> Data {
@@ -348,4 +355,31 @@ public final class CameraClient: Sendable {
         return TransferReceipt(file: destination, bytes: bytes, expectedBytes: expected, metadataBytes: metadataBytes,
                                seconds: Date().timeIntervalSince(started), sha256: digest.finalize().map { String(format: "%02x", $0) }.joined())
     }
+}
+
+
+/// Optional read-only camera event connection. Its failure does not prevent
+/// HTTP transfers, and event payloads are neither stored nor logged.
+final class CameraStatusChannel: Sendable {
+    private let socket: URLSessionWebSocketTask
+    private let receiveTask: Task<Void, Never>
+
+    init(socket: URLSessionWebSocketTask) {
+        self.socket = socket
+        socket.maximumMessageSize = 64 * 1024
+        socket.resume()
+        receiveTask = Task {
+            do {
+                while !Task.isCancelled { _ = try await socket.receive() }
+            } catch {}
+            socket.cancel(with: .normalClosure, reason: nil)
+        }
+    }
+
+    func stop() {
+        receiveTask.cancel()
+        socket.cancel(with: .normalClosure, reason: nil)
+    }
+
+    deinit { stop() }
 }
