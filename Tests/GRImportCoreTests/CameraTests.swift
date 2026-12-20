@@ -38,6 +38,20 @@ final class CameraTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(photo.filename).path))
     }
 
+    @MainActor
+    func testLiveVolumeUsesRealCameraClientAndMountedSnapshotSize() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockCamera.self]
+        let client = CameraClient(configuration: configuration)
+        let volume = try await DAVVolume.live(client: client)
+        let path = volume.root + "sd1/DCIM/100RICOH/R0000001.DNG"
+        let head = await volume.respond(method: "HEAD", target: path, headers: [:])
+        XCTAssertEqual(head.headers["Content-Length"], "12")
+        let response = await volume.respond(method: "GET", target: path, headers: ["range": "bytes=2-8"])
+        XCTAssertEqual(response.status, 206)
+        XCTAssertEqual(response.body, MockCamera.raw.subdata(in: 2..<9))
+    }
+
     func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
         let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
         let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)

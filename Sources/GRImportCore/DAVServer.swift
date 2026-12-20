@@ -58,7 +58,7 @@ private final class RequestConnection: @unchecked Sendable {
     func start() {
         connection.start(queue: queue)
         queue.async { self.receive() }
-        queue.asyncAfter(deadline: .now() + 30) { [connection] in connection.cancel() }
+        queue.asyncAfter(deadline: .now() + 300) { [connection] in connection.cancel() }
     }
 
     private func receive() {
@@ -108,7 +108,12 @@ private final class RequestConnection: @unchecked Sendable {
             }
             return false
         }
-        send(volume.respond(method: String(request[0]), target: String(request[1]), headers: headers))
+        let method = String(request[0])
+        let target = String(request[1])
+        Task { [self] in
+            let response = await volume.respond(method: method, target: target, headers: headers)
+            queue.async { self.send(response) }
+        }
         return true
     }
 
