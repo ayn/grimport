@@ -1,0 +1,84 @@
+import Foundation
+
+public struct CameraCapture: Identifiable, Sendable {
+    public let id: String
+    public let files: [Photo]
+    public var name: String { (files[0].filename as NSString).deletingPathExtension }
+    public var storage: Storage { files[0].storage }
+
+    public func originals(format: LiveSelection.Format) -> [Photo] {
+        switch format {
+        case .both: return files
+        case .raw: return files.filter { ($0.filename as NSString).pathExtension.lowercased() == "dng" }
+        case .jpeg: return files.filter { ["jpg", "jpeg"].contains(($0.filename as NSString).pathExtension.lowercased()) }
+        }
+    }
+}
+
+/// A read-only snapshot of one connected camera, with thumbnails kept separate
+/// from the originals staged for Lightroom.
+public struct PickerSession: Sendable {
+    public let captures: [CameraCapture]
+    private let client: CameraClient
+    private let identity: CameraIdentity
+
+    public static func connect(client: CameraClient = CameraClient()) async throws -> PickerSession {
+        let identity = try await client.identity()
+        var photos: [Photo] = []
+        for storage in Storage.allCases {
+            photos += try await client.list(storage).filter { LiveSelection.all.includes($0) }
+        }
+        guard try await client.identity() == identity else { throw CameraError.cameraChanged }
+        let grouped = Dictionary(grouping: photos) { photo in
+            let stem = (photo.filename as NSString).deletingPathExtension.lowercased()
+            return "\(photo.storage.rawValue)/\(photo.directory)/\(stem)"
+        }
+        let captures = grouped.map { key, files in
+            CameraCapture(id: key, files: files.sorted { $0.filename < $1.filename })
+        }.sorted { $0.id > $1.id }
+        return PickerSession(captures: captures, client: client, identity: identity)
+    }
+
+    public func thumbnail(captureID: String) async throws -> Data {
+        guard let capture = captures.first(where: { $0.id == captureID }),
+              let photo = capture.originals(format: .jpeg).first ?? capture.files.first else {
+            throw CameraError.invalidResponse
+        }
+        try await checkCamera()
+        let preview = try await client.thumbnailData(photo)
+        try await checkCamera()
+        return preview
+    }
+
+    public func stage(captureIDs: Set<String>, format: LiveSelection.Format, into root: URL,
+                      onProgress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> URL {
+        let selected = captures.filter { captureIDs.contains($0.id) }
+        guard !selected.isEmpty, selected.count == captureIDs.count else { throw CameraError.invalidResponse }
+        let photos = selected.flatMap { $0.originals(format: format) }
+        guard !photos.isEmpty else { throw CameraError.invalidResponse }
+        try await checkCamera()
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let batchID = UUID().uuidString
+        let staging = root.appendingPathComponent(".\(batchID).partial")
+        let destination = root.appendingPathComponent(batchID)
+        try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: staging) }
+        for (index, photo) in photos.enumerated() {
+            try Task.checkCancellation()
+            try await checkCamera()
+            let folder = staging.appendingPathComponent(photo.storage.rawValue)
+                .appendingPathComponent("DCIM").appendingPathComponent(photo.directory)
+            _ = try await client.download(photo, into: folder)
+            try await checkCamera()
+            await onProgress(index + 1, photos.count)
+        }
+        try Task.checkCancellation()
+        try manager.moveItem(at: staging, to: destination)
+        return destination
+    }
+
+    private func checkCamera() async throws {
+        guard try await client.identity() == identity else { throw CameraError.cameraChanged }
+    }
+}

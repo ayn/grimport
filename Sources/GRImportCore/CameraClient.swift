@@ -153,6 +153,13 @@ public final class CameraClient: Sendable {
         return CameraIdentity(model: properties.model, serial: properties.serialNo)
     }
 
+    public func thumbnailData(_ photo: Photo) async throws -> Data {
+        let contents = try await data(Self.fileRequest(photo, variant: .thumbnail))
+        try Self.validateOriginal(prefix: contents.prefix(16), filename: "thumbnail.jpg",
+                                  length: Int64(contents.count), expectedLength: nil)
+        return contents
+    }
+
     public func metadata(_ photo: Photo) async throws -> Data {
         try await data(Self.request("/v1/photos/\(photo.directory)/\(photo.filename)/info", query: [
             URLQueryItem(name: "storage", value: photo.storage.rawValue)
