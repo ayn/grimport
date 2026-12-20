@@ -52,6 +52,20 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(response.body, MockCamera.raw.subdata(in: 2..<9))
     }
 
+    @MainActor
+    func testLiveVolumeRejectsDifferentCameraAfterMount() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SwitchingCamera.self]
+        SwitchingCamera.reset()
+        let client = CameraClient(configuration: configuration)
+        let volume = try await DAVVolume.live(client: client)
+        let path = volume.root + "sd1/DCIM/100RICOH/R0000001.DNG"
+        let response = await volume.respond(method: "GET", target: path, headers: [:])
+        XCTAssertEqual(response.status, 503)
+        XCTAssertTrue(response.body.isEmpty)
+        XCTAssertEqual(SwitchingCamera.originalRequests, 0)
+    }
+
     func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
         let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
         let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)
@@ -89,11 +103,17 @@ final class CameraTests: XCTestCase {
     }
 }
 
-private final class MockCamera: URLProtocol, @unchecked Sendable {
+private class MockCamera: URLProtocol, @unchecked Sendable {
     static let raw = Data([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 2, 3, 4])
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    func properties() -> Data {
+        Data(#"{"errCode":200,"model":"RICOH GR IV","serialNo":"SYNTHETIC-A"}"#.utf8)
+    }
+
+    func originalRequested() {}
 
     override func startLoading() {
         guard request.httpMethod == "GET", request.url?.host == "192.168.0.1",
@@ -104,13 +124,16 @@ private final class MockCamera: URLProtocol, @unchecked Sendable {
         let bytes: Data
         switch url.path {
         case "/v1/ping": bytes = Data("{}".utf8)
+        case "/v1/props": bytes = properties()
         case "/v1/photos":
             bytes = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG"]}]}"#.utf8)
         case "/v1/photos/100RICOH/R0000001.DNG/info":
             bytes = Data(#"{"errCode":200,"size":12}"#.utf8)
         case "/v1/photos/100RICOH/R0000002.DNG/info":
             bytes = Data(#"{"errCode":200,"size":13}"#.utf8)
-        case "/v1/photos/100RICOH/R0000001.DNG", "/v1/photos/100RICOH/R0000002.DNG": bytes = Self.raw
+        case "/v1/photos/100RICOH/R0000001.DNG", "/v1/photos/100RICOH/R0000002.DNG":
+            originalRequested()
+            bytes = Self.raw
         default:
             client?.urlProtocol(self, didFailWithError: CameraError.invalidResponse)
             return
@@ -123,4 +146,31 @@ private final class MockCamera: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() { }
+}
+
+private final class SwitchingCamera: MockCamera, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var propertyCount = 0
+    nonisolated(unsafe) private static var requestCount = 0
+
+    static func reset() {
+        lock.withLock {
+            propertyCount = 0
+            requestCount = 0
+        }
+    }
+
+    static var originalRequests: Int { lock.withLock { requestCount } }
+
+    override func properties() -> Data {
+        Self.lock.withLock {
+            Self.propertyCount += 1
+            return Self.propertyCount <= 2 ? super.properties() :
+                Data(#"{"errCode":200,"model":"RICOH GR IV","serialNo":"SYNTHETIC-B"}"#.utf8)
+        }
+    }
+
+    override func originalRequested() {
+        Self.lock.withLock { Self.requestCount += 1 }
+    }
 }

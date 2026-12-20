@@ -82,6 +82,7 @@ public struct DAVVolume: Sendable {
                             onIndexed: @Sendable (Int) -> Void = { _ in },
                             onTransfer: @escaping @Sendable (Int64, Double) -> Void = { _, _ in }) async throws -> DAVVolume {
         try await client.ping()
+        let identity = try await client.identity()
         var files: [Photo: Int] = [:]
         for storage in Storage.allCases {
             for photo in try await client.list(storage) {
@@ -92,8 +93,11 @@ public struct DAVVolume: Sendable {
                 files[photo] = Int(size)
             }
         }
+        guard try await client.identity() == identity else { throw CameraError.cameraChanged }
         let cache = try OriginalCache { photo, folder in
+            guard try await client.identity() == identity else { throw CameraError.cameraChanged }
             let receipt = try await client.download(photo, into: folder)
+            guard try await client.identity() == identity else { throw CameraError.cameraChanged }
             onTransfer(receipt.bytes, receipt.seconds)
             return receipt.file
         }
