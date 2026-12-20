@@ -3,7 +3,7 @@ import Foundation
 
 public enum Storage: String, Sendable, CaseIterable {
     case internalMemory = "in"
-    case card = "sd"
+    case card = "sd1"
 }
 
 public enum CameraError: Error, LocalizedError, Equatable {
@@ -53,6 +53,7 @@ public struct TransferReceipt: Sendable {
     public let file: URL
     public let bytes: Int64
     public let expectedBytes: Int64?
+    public let metadataBytes: Int64?
     public let seconds: Double
     public let sha256: String
 }
@@ -131,6 +132,13 @@ public final class CameraClient: Sendable {
         ]))
     }
 
+    private func originalSize(_ photo: Photo) async throws -> Int64 {
+        struct Info: Decodable { let errCode: Int; let size: Int64 }
+        let info = try JSONDecoder().decode(Info.self, from: await metadata(photo))
+        guard info.errCode == 200, info.size > 0 else { throw CameraError.invalidResponse }
+        return info.size
+    }
+
     public func list(_ storage: Storage) async throws -> [Photo] {
         let listing = try await data(Self.request("/v1/photos", query: [URLQueryItem(name: "storage", value: storage.rawValue)]))
         return try Self.parseListing(listing, storage: storage)
@@ -200,11 +208,13 @@ public final class CameraClient: Sendable {
         let destination = directory.appendingPathComponent(name, isDirectory: false)
         guard !manager.fileExists(atPath: destination.path) else { throw CameraError.existingFile }
         let started = Date()
+        let metadataBytes = variant == .original ? try await originalSize(photo) : nil
         let (temporary, response) = try await session.download(for: Self.fileRequest(photo, variant: variant))
         defer { try? manager.removeItem(at: temporary) }
         let http = try Self.checked(response)
         let bytes = try Self.fileSize(temporary)
         let expected = http.expectedContentLength >= 0 ? http.expectedContentLength : nil
+        guard metadataBytes == nil || metadataBytes == bytes else { throw CameraError.incompleteDownload }
         let handle = try FileHandle(forReadingFrom: temporary)
         defer { try? handle.close() }
         let prefix = try handle.read(upToCount: 16) ?? Data()
@@ -229,7 +239,7 @@ public final class CameraClient: Sendable {
         try Task.checkCancellation()
         // A hard link publishes the completed file atomically and fails if the name already exists.
         try manager.linkItem(at: staging, to: destination)
-        return TransferReceipt(file: destination, bytes: bytes, expectedBytes: expected,
+        return TransferReceipt(file: destination, bytes: bytes, expectedBytes: expected, metadataBytes: metadataBytes,
                                seconds: Date().timeIntervalSince(started), sha256: digest.finalize().map { String(format: "%02x", $0) }.joined())
     }
 }

@@ -6,4 +6,6 @@ Use Swift for the camera client, with an interface independent of Finder, Lightr
 
 If that experiment fails, try FSKit with the current SDK's URL-resource support and then File Provider. The production choice depends on test evidence. If all virtual options fail, use a local staging directory and a small Lua plug-in selecting it through `triggerImportUI`. A plug-in may also be useful with a mounted volume to wake and connect the camera via the helper before presenting the native UI. No private import/tether API or custom photo browser is planned.
 
+Phase 1 observation: the tested GR IV 1.21 ignores Range and does not implement HEAD for original files. A filesystem prototype must obtain length from `/info`, fetch the entire original at first access, coalesce concurrent requests for the same camera/storage/file, and serve random ranges from that completed cache. It must never return thumbnail bytes as original data. This makes measurement of Lightroom's preview-driven full-file fetches especially important.
+
 Success requires a separate Lightroom test catalog, actual GR IV files, Finder and Lightroom browsing, and checksum comparison with an independently acquired original. Record exact tested versions. Phase 1 completion does not establish native import compatibility.

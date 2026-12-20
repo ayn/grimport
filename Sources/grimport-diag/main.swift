@@ -7,12 +7,12 @@ func showUsage() {
     print("""
     grimport-diag ping
     grimport-diag info
-    grimport-diag list <in|sd>
-    grimport-diag metadata <in|sd> <directory> <filename>
-    grimport-diag range <in|sd> <directory> <filename>
-    grimport-diag download <in|sd> <directory> <filename> <local-directory>
-    grimport-diag thumbnail <in|sd> <directory> <filename> <local-directory>
-    grimport-diag sample <in|sd> <local-directory>
+    grimport-diag list <in|sd1>
+    grimport-diag metadata <in|sd1> <directory> <filename>
+    grimport-diag range <in|sd1> <directory> <filename>
+    grimport-diag download <in|sd1> <directory> <filename> <local-directory>
+    grimport-diag thumbnail <in|sd1> <directory> <filename> <local-directory>
+    grimport-diag sample <in|sd1> <local-directory>
 
     Join the camera's Wi-Fi before running a command. Files remain on this Mac.
     """)
@@ -27,6 +27,7 @@ func describe(_ receipt: TransferReceipt) {
     print("\(receipt.file.lastPathComponent): \(receipt.bytes) bytes in \(String(format: "%.2f", receipt.seconds)) s")
     print("SHA-256: \(receipt.sha256)")
     if let expected = receipt.expectedBytes { print("Content-Length: \(expected)") }
+    if let expected = receipt.metadataBytes { print("Camera metadata size: \(expected)") }
 }
 
 func info(_ data: Data, printValues: Bool) throws {

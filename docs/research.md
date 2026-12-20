@@ -28,11 +28,13 @@ The HTTP plane is reportedly at `http://192.168.0.1` over the camera AP. Read-on
 |---|---|
 | `GET /v1/ping` | Reachability |
 | `GET /v1/props` | Model, firmware and properties; redact private fields |
-| `GET /v1/photos?storage=in` and `?storage=sd` | Internal and card enumeration; verify both |
+| `GET /v1/photos?storage=in` and `?storage=sd1` | Verified on GR IV 1.21; `/v1/props` names the card `sd1`. `sd` returned HTTP 400 on this firmware. |
 | `GET /v1/photos/<directory>/<filename>` | Original file; test whether storage query is honored for colliding paths |
 | `?size=thumb` / `?size=view` | Thumbnail / screen JPEG distinct from original |
 | `GET /v1/photos/<directory>/<filename>/info` | Per-item metadata, may contain GPS |
-| HTTP `Range: bytes=0-1023` | Unknown; require 206 and correct Content-Range, do not infer from Accept-Ranges |
+| HTTP `Range: bytes=0-1023` | GR IV 1.21 returned HTTP 200, the complete DNG, and no Content-Range. Do not infer range support from Accept-Ranges. |
+
+The physical GR IV 1.21 test retrieved original files and a separate thumbnail. Per-file metadata reports exact byte size, pixel resolution, and local datetime without a time-zone offset. HEAD on an original returned HTTP 404. Use metadata for directory attributes and cache complete originals for subsequent random reads when Range is unavailable. Preserve embedded timestamps as transferred; filesystem timestamp conversion needs an explicit camera time zone or a verified offset.
 
 Sources: [GRsync](https://github.com/clyang/GRsync) (MIT), [GRsync-GR3-HDF](https://github.com/no-ra-inu/GRsync-GR3-HDF) (no declared license), [RicohViewfinder](https://github.com/sky18Dragon/RicohViewfinder) (GPL-3.0), [BLE protocol map](https://github.com/dm-zharov/ricoh-gr-bluetooth-api) (Unlicense), [GReat-Image-Downloader](https://github.com/adriantache/GReat-Image-Downloader) (license not identified by GitHub; no reuse). The sources are used as independent protocol observations. GRImport uses original Swift implementation and synthetic tests; no implementation from a GPL or unlicensed repository is included.
 
