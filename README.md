@@ -2,7 +2,7 @@
 
 Wireless Ricoh GR photo import for macOS and Lightroom Classic. The goal is a camera source that appears in Lightroom's own Import dialog, with the same file bytes and workflow as a memory card.
 
-**Development status:** Phase 2 diagnostic prototype. Wireless originals, thumbnails, metadata, and storage enumeration have been tested on a GR IV running firmware 1.21; the wireless DNG and JPEG matched independent microSD SHA-256 checksums. A native read-only WebDAV volume was browsed in Lightroom Classic 16.1 and a JPEG was successfully imported; Lightroom recognized the DNG as a duplicate. Live camera-backed mounting, a fresh DNG import, automated BLE connection and the menu bar application are subsequent milestones. See [research](docs/research.md), [architecture decision](docs/adr/0001-native-import-source.md) and [hardware tests](docs/hardware-testing.md) for the current evidence.
+**Development status:** camera and native import proof of concept, with a fast thumbnail picker prototype. Wireless originals, thumbnails, metadata, and storage enumeration have been tested on a GR IV running firmware 1.21; the wireless DNG and JPEG matched independent microSD SHA-256 checksums. A native read-only WebDAV volume was browsed in Lightroom Classic 16.1 and a JPEG was successfully imported; Lightroom recognized the DNG as a duplicate. Live camera-backed mounting, a fresh DNG import, automated BLE connection and the menu bar application are subsequent milestones. See [research](docs/research.md), [architecture decision](docs/adr/0001-native-import-source.md) and [hardware tests](docs/hardware-testing.md) for the current evidence.
 
 ## Build the diagnostic
 
@@ -49,3 +49,18 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licensed, with no copied third-party
 Join the camera Wi-Fi manually, then run `swift run grimport-dav --live`. The diagnostic indexes the camera's DNG and JPEG files and prints a loopback WebDAV URL. Mount it using the same read-only macOS command above. For a faster preview grid, use `swift run grimport-dav --live --raw-only --latest 10` to expose the ten newest captures as DNGs. Use `--jpeg-only` for JPEGs or omit the format flag to keep RAW+JPEG pairs together. Without a recent limit, all matching photos are visible. Internal memory and microSD are separate folders (`in/DCIM` and `sd1/DCIM`). Open the mounted folder in Finder or use Lightroom Classic's Import Source panel to add the network volume. Use Copy to import.
 
 The GR IV ignores HTTP Range requests, so the first read of each original downloads and validates the entire file. Subsequent reads are served from a per-mount disk cache, including overlapping requests for the same original. The completed cache targets 2 GiB with least-recently-used eviction; simultaneous transfers can temporarily exceed that amount. Cached data stays local. Fully cached files remain readable during a temporary connection interruption; uncached reads fail and can be retried. Eject the mount before switching cameras or terminating the helper. A new mount creates a fresh catalog snapshot and cache. The diagnostic exposes snapshot time as the filesystem timestamp; embedded file metadata is preserved. A physical GR IV test indexed 192 originals and concurrent mounted DNG/JPEG reads matched independently acquired originals; subsequent reads reused the cache. Lightroom preview browsing of the full card triggered more than 1 GB of original downloads. The camera provides small separate thumbnails, but the native Import dialog reads the original files through the filesystem. The recent-capture and format filters reduce wireless traffic without changing file content. Fresh RAW import from the live mount and filtered Lightroom import performance remain to be verified.
+
+
+### Thumbnail picker and Lightroom plug-in prototype
+
+The full-card live volume is useful for testing filesystem compatibility, but Lightroom preview generation can require gigabytes of camera transfers. The picker uses the separate camera JPEG thumbnail endpoint, lets you select captures and a RAW/JPEG format, and downloads only selected originals into a new private local batch. Lightroom retains its native Import dialog and standard copy, organization, duplicate and develop settings.
+
+On macOS, build the local proof of concept:
+
+```sh
+scripts/build-picker-poc
+```
+
+Join the camera's Wi-Fi manually. In Lightroom Classic, open File > Plug-in Manager, choose Add and select the generated `.build/GRImport.lrplugin` bundle. Use File > Plug-in Extras > Import from Ricoh GR, choose the captures, and select Continue to Lightroom. In native Import, enable Include Subfolders if needed and use Copy. The completed batch remains in `~/Library/Application Support/GRImport/Imports/` until you remove it after a successful Copy import. Cancelled or failed batches are removed when the helper exits normally; abrupt termination can leave a hidden partial folder.
+
+The helper can also be launched directly from the generated plug-in bundle. It will reveal the completed batch in Finder if opened outside Lightroom. The current build is ad-hoc signed for local testing. Bluetooth activation, automatic network restoration, public distribution and a real end-to-end plug-in import remain pending.

@@ -98,6 +98,59 @@ final class CameraTests: XCTestCase {
         XCTAssertThrowsError(try LiveSelection(format: .both, latestCaptures: 0))
     }
 
+    @MainActor
+    func testPickerOnlyFetchesThumbnailUntilSelectedOriginalIsStaged() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PickerCamera.self]
+        PickerCamera.reset()
+        let client = CameraClient(configuration: configuration)
+        let session = try await PickerSession.connect(client: client)
+        XCTAssertEqual(session.captures.count, 1)
+        let capture = try XCTUnwrap(session.captures.first)
+        let thumbnail = try await session.thumbnail(captureID: capture.id)
+        XCTAssertEqual(thumbnail, PickerCamera.preview)
+        XCTAssertEqual(PickerCamera.originalRequests, 0)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let batch = try await session.stage(captureIDs: [capture.id], format: .raw, into: root)
+        let files = try FileManager.default.subpathsOfDirectory(atPath: batch.path)
+        XCTAssertTrue(files.contains("sd1/DCIM/100RICOH/R0000001.DNG"))
+        let original = batch.appendingPathComponent("sd1/DCIM/100RICOH/R0000001.DNG")
+        XCTAssertEqual(try Data(contentsOf: original), MockCamera.raw)
+        XCTAssertEqual(PickerCamera.originalRequests, 1)
+    }
+
+    @MainActor
+    func testPickerRejectsUnknownSelectionBeforePublishingBatch() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PickerCamera.self]
+        PickerCamera.reset()
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await session.stage(captureIDs: ["not-a-capture"], format: .raw, into: root)
+            XCTFail("Unknown selections must be rejected")
+        } catch CameraError.invalidResponse {}
+        XCTAssertEqual(PickerCamera.originalRequests, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @MainActor
+    func testPickerDoesNotPublishPartiallyDownloadedBatch() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FailingStageCamera.self]
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        XCTAssertEqual(session.captures.count, 2)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await session.stage(captureIDs: Set(session.captures.map(\.id)), format: .raw, into: root)
+            XCTFail("Incomplete batch must not be published")
+        } catch CameraError.incompleteDownload {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
     func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
         let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
         let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)
@@ -147,6 +200,8 @@ private class MockCamera: URLProtocol, @unchecked Sendable {
 
     func originalRequested() {}
 
+    func thumbnail(_ url: URL) -> Data? { nil }
+
     func listing(_ url: URL) -> Data {
         Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG"]}]}"#.utf8)
     }
@@ -160,7 +215,9 @@ private class MockCamera: URLProtocol, @unchecked Sendable {
             return
         }
         let bytes: Data
-        if let metadata = metadata(url) {
+        if let thumbnail = thumbnail(url) {
+            bytes = thumbnail
+        } else if let metadata = metadata(url) {
             bytes = metadata
         } else {
             switch url.path {
@@ -227,5 +284,39 @@ private final class SelectionCamera: MockCamera, @unchecked Sendable {
         guard url.path.hasSuffix("/info") else { return nil }
         let date = url.path.contains("101RICOH") ? "2030-01-02T00:00:00" : "2030-01-01T00:00:00"
         return Data("{\"errCode\":200,\"size\":12,\"datetime\":\"\(date)\"}".utf8)
+    }
+}
+
+private final class PickerCamera: MockCamera, @unchecked Sendable {
+    static let preview = Data([0xff, 0xd8, 0xff, 0xd9])
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var count = 0
+
+    static func reset() { lock.withLock { count = 0 } }
+    static var originalRequests: Int { lock.withLock { count } }
+
+    override func listing(_ url: URL) -> Data {
+        if url.query == "storage=in" { return Data(#"{"dirs":[]}"#.utf8) }
+        return super.listing(url)
+    }
+
+    override func thumbnail(_ url: URL) -> Data? {
+        guard url.query?.contains("size=thumb") == true else { return nil }
+        return Self.preview
+    }
+
+    override func originalRequested() { Self.lock.withLock { Self.count += 1 } }
+}
+
+private final class FailingStageCamera: MockCamera, @unchecked Sendable {
+    override func listing(_ url: URL) -> Data {
+        if url.query == "storage=in" { return Data(#"{"dirs":[]}"#.utf8) }
+        return Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000002.DNG"]}]}"#.utf8)
+    }
+
+    override func metadata(_ url: URL) -> Data? {
+        guard url.path.hasSuffix("/info") else { return nil }
+        let size = url.path.contains("R0000002") ? 12 : 13
+        return Data("{\"errCode\":200,\"size\":\(size)}".utf8)
     }
 }
