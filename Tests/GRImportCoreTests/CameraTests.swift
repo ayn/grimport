@@ -66,6 +66,38 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(SwitchingCamera.originalRequests, 0)
     }
 
+    @MainActor
+    func testRecentCaptureFilterKeepsPairsAcrossFilenameRollover() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SelectionCamera.self]
+        let client = CameraClient(configuration: configuration)
+        let selection = try LiveSelection(format: .both, latestCaptures: 1)
+        let volume = try await DAVVolume.live(client: client, selection: selection)
+        let recent = volume.root + "sd1/DCIM/101RICOH/"
+        let old = volume.root + "sd1/DCIM/100RICOH/"
+        let raw = await volume.respond(method: "HEAD", target: recent + "R0000001.DNG", headers: [:])
+        let jpeg = await volume.respond(method: "HEAD", target: recent + "R0000001.JPG", headers: [:])
+        let previous = await volume.respond(method: "HEAD", target: old + "R9999999.DNG", headers: [:])
+        XCTAssertEqual(raw.status, 200)
+        XCTAssertEqual(jpeg.status, 200)
+        XCTAssertEqual(previous.status, 404)
+    }
+
+    @MainActor
+    func testRawOnlyVolumeDoesNotExposeJPEGs() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SelectionCamera.self]
+        let client = CameraClient(configuration: configuration)
+        let selection = try LiveSelection(format: .raw)
+        let volume = try await DAVVolume.live(client: client, selection: selection)
+        let path = volume.root + "sd1/DCIM/101RICOH/"
+        let raw = await volume.respond(method: "HEAD", target: path + "R0000001.DNG", headers: [:])
+        let jpeg = await volume.respond(method: "HEAD", target: path + "R0000001.JPG", headers: [:])
+        XCTAssertEqual(raw.status, 200)
+        XCTAssertEqual(jpeg.status, 404)
+        XCTAssertThrowsError(try LiveSelection(format: .both, latestCaptures: 0))
+    }
+
     func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
         let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
         let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)
@@ -115,6 +147,12 @@ private class MockCamera: URLProtocol, @unchecked Sendable {
 
     func originalRequested() {}
 
+    func listing(_ url: URL) -> Data {
+        Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG"]}]}"#.utf8)
+    }
+
+    func metadata(_ url: URL) -> Data? { nil }
+
     override func startLoading() {
         guard request.httpMethod == "GET", request.url?.host == "192.168.0.1",
               let url = request.url else {
@@ -122,21 +160,25 @@ private class MockCamera: URLProtocol, @unchecked Sendable {
             return
         }
         let bytes: Data
-        switch url.path {
-        case "/v1/ping": bytes = Data("{}".utf8)
-        case "/v1/props": bytes = properties()
-        case "/v1/photos":
-            bytes = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG"]}]}"#.utf8)
-        case "/v1/photos/100RICOH/R0000001.DNG/info":
-            bytes = Data(#"{"errCode":200,"size":12}"#.utf8)
-        case "/v1/photos/100RICOH/R0000002.DNG/info":
-            bytes = Data(#"{"errCode":200,"size":13}"#.utf8)
-        case "/v1/photos/100RICOH/R0000001.DNG", "/v1/photos/100RICOH/R0000002.DNG":
-            originalRequested()
-            bytes = Self.raw
-        default:
-            client?.urlProtocol(self, didFailWithError: CameraError.invalidResponse)
-            return
+        if let metadata = metadata(url) {
+            bytes = metadata
+        } else {
+            switch url.path {
+            case "/v1/ping": bytes = Data("{}".utf8)
+            case "/v1/props": bytes = properties()
+            case "/v1/photos":
+                bytes = listing(url)
+            case "/v1/photos/100RICOH/R0000001.DNG/info":
+                bytes = Data(#"{"errCode":200,"size":12}"#.utf8)
+            case "/v1/photos/100RICOH/R0000002.DNG/info":
+                bytes = Data(#"{"errCode":200,"size":13}"#.utf8)
+            case "/v1/photos/100RICOH/R0000001.DNG", "/v1/photos/100RICOH/R0000002.DNG":
+                originalRequested()
+                bytes = Self.raw
+            default:
+                client?.urlProtocol(self, didFailWithError: CameraError.invalidResponse)
+                return
+            }
         }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Length": String(bytes.count)])!
@@ -172,5 +214,18 @@ private final class SwitchingCamera: MockCamera, @unchecked Sendable {
 
     override func originalRequested() {
         Self.lock.withLock { Self.requestCount += 1 }
+    }
+}
+
+private final class SelectionCamera: MockCamera, @unchecked Sendable {
+    override func listing(_ url: URL) -> Data {
+        if url.query == "storage=in" { return Data(#"{"dirs":[]}"#.utf8) }
+        return Data(#"{"dirs":[{"name":"100RICOH","files":["R9999999.DNG","R9999999.JPG"]},{"name":"101RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
+    }
+
+    override func metadata(_ url: URL) -> Data? {
+        guard url.path.hasSuffix("/info") else { return nil }
+        let date = url.path.contains("101RICOH") ? "2030-01-02T00:00:00" : "2030-01-01T00:00:00"
+        return Data("{\"errCode\":200,\"size\":12,\"datetime\":\"\(date)\"}".utf8)
     }
 }
