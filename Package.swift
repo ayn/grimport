@@ -6,11 +6,13 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "GRImportCore", targets: ["GRImportCore"]),
-        .executable(name: "grimport-diag", targets: ["grimport-diag"])
+        .executable(name: "grimport-diag", targets: ["grimport-diag"]),
+        .executable(name: "grimport-dav", targets: ["grimport-dav"])
     ],
     targets: [
         .target(name: "GRImportCore"),
         .executableTarget(name: "grimport-diag", dependencies: ["GRImportCore"]),
+        .executableTarget(name: "grimport-dav", dependencies: ["GRImportCore"]),
         .testTarget(name: "GRImportCoreTests", dependencies: ["GRImportCore"])
     ]
 )

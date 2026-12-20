@@ -31,3 +31,5 @@ Use an isolated folder outside the repository. Never send test images or their p
 ## Phase 2 checklist
 
 Use a separate scratch Lightroom catalog, distinct from the normal catalog. Mount a small read-only virtual volume and select it in native Import. Measure how many original bytes Lightroom reads to show its thumbnail grid. Verify a full RAW and JPEG import using Copy and compare checksums. Repeat simultaneous reads, cancellation, unmount and unexpected camera disconnect. Record results before implementing production UI.
+
+December 20, 2026: a native macOS WebDAV mount (`mount_webdav -S -o rdonly -v ...`) accepted the loopback Swift server and enumerated a virtual DCIM directory containing the two independently verified Ricoh originals. Simultaneous DNG/JPEG reads from the mounted volume matched the local originals' SHA-256 checksums. The mount reported read-only and a test create failed with `EROFS`. This first test uses the verified local files as the backing store, so camera disconnect and lazy wireless reads require a subsequent connected-camera test. Lightroom's native Import source and actual import are pending.

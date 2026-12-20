@@ -35,6 +35,10 @@ Alternatively `swift run grimport-diag sample sd1 ~/Downloads/grimport-test` dow
 
 The HTTP client uses read-only requests, a fixed camera-local endpoint and no cloud services. Phase 1 does not install a Lightroom plug-in or filesystem extension. Images and release packaging will be added as real, tested application milestones are reached.
 
+## Native volume experiment
+
+The Phase 2 diagnostic can mount explicitly selected, already verified local originals as a read-only loopback WebDAV volume. Run `swift run grimport-dav /path/to/original.DNG /path/to/original.JPG` and mount the printed session URL with macOS `mount_webdav -S -v "RICOH GR IV" -o rdonly <url> <existing-empty-directory>`. The server must remain running while mounted. Eject the volume before stopping the diagnostic. No camera files are changed. This is a small compatibility experiment for Finder and Lightroom, not yet the live camera-backed filesystem.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licensed, with no copied third-party source.
