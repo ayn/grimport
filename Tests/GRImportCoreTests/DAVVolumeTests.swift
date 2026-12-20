@@ -22,7 +22,7 @@ final class DAVVolumeTests: XCTestCase {
         XCTAssertEqual(data, original.subdata(in: 2..<6))
     }
 
-    func testReadOnlyListingAndRealByteRanges() throws {
+    func testReadOnlyListingAndRealByteRanges() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -33,28 +33,32 @@ final class DAVVolumeTests: XCTestCase {
         let root = "/test-session/"
         let path = root + "DCIM/100RICOH/SYNTHETIC.DNG"
 
-        let listing = volume.respond(method: "PROPFIND", target: root + "DCIM/100RICOH/", headers: ["depth": "1"])
+        let listing = await volume.respond(method: "PROPFIND", target: root + "DCIM/100RICOH/", headers: ["depth": "1"])
         XCTAssertEqual(listing.status, 207)
         let xml = String(decoding: listing.body, as: UTF8.self)
         XCTAssertTrue(xml.contains(path))
         XCTAssertTrue(xml.contains("<D:getcontentlength>10</D:getcontentlength>"))
-        let full = volume.respond(method: "GET", target: path, headers: [:])
+        let full = await volume.respond(method: "GET", target: path, headers: [:])
         XCTAssertEqual(full.body, original)
-        let partial = volume.respond(method: "GET", target: path, headers: ["range": "bytes=2-5"])
+        let partial = await volume.respond(method: "GET", target: path, headers: ["range": "bytes=2-5"])
         XCTAssertEqual(partial.status, 206)
         XCTAssertEqual(partial.headers["Content-Range"], "bytes 2-5/10")
         XCTAssertEqual(partial.body, original.subdata(in: 2..<6))
-        let suffix = volume.respond(method: "GET", target: path, headers: ["range": "bytes=-3"])
+        let suffix = await volume.respond(method: "GET", target: path, headers: ["range": "bytes=-3"])
         XCTAssertEqual(suffix.body, original.suffix(3))
-        let head = volume.respond(method: "HEAD", target: path, headers: [:])
+        let head = await volume.respond(method: "HEAD", target: path, headers: [:])
         XCTAssertEqual(head.headers["Content-Length"], "10")
         XCTAssertTrue(head.body.isEmpty)
-        XCTAssertEqual(volume.respond(method: "GET", target: path, headers: ["range": "bytes=10-"]).status, 416)
+        let invalidRange = await volume.respond(method: "GET", target: path, headers: ["range": "bytes=10-"])
+        XCTAssertEqual(invalidRange.status, 416)
         for method in ["PUT", "DELETE", "MOVE", "MKCOL", "LOCK"] {
-            XCTAssertEqual(volume.respond(method: method, target: path, headers: [:]).status, 405)
+            let denied = await volume.respond(method: method, target: path, headers: [:])
+            XCTAssertEqual(denied.status, 405)
         }
         XCTAssertEqual(try Data(contentsOf: file), original)
-        XCTAssertEqual(volume.respond(method: "GET", target: "/wrong-session/DCIM/100RICOH/SYNTHETIC.DNG", headers: [:]).status, 404)
-        XCTAssertEqual(volume.respond(method: "GET", target: root + "../private", headers: [:]).status, 404)
+        let wrongSession = await volume.respond(method: "GET", target: "/wrong-session/DCIM/100RICOH/SYNTHETIC.DNG", headers: [:])
+        XCTAssertEqual(wrongSession.status, 404)
+        let traversal = await volume.respond(method: "GET", target: root + "../private", headers: [:])
+        XCTAssertEqual(traversal.status, 404)
     }
 }

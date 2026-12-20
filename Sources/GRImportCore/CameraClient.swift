@@ -132,7 +132,7 @@ public final class CameraClient: Sendable {
         ]))
     }
 
-    private func originalSize(_ photo: Photo) async throws -> Int64 {
+    public func originalSize(_ photo: Photo) async throws -> Int64 {
         struct Info: Decodable { let errCode: Int; let size: Int64 }
         let info = try JSONDecoder().decode(Info.self, from: await metadata(photo))
         guard info.errCode == 200, info.size > 0 else { throw CameraError.invalidResponse }

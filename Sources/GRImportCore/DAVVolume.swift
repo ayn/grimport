@@ -6,8 +6,7 @@ public struct DAVResponse: Sendable {
     public var body = Data()
 }
 
-/// A single-session, read-only volume exposing explicitly selected local originals.
-/// The Phase 2 fixture uses files acquired from a real camera, without a live camera dependency.
+/// Single-session read-only volume with local or lazily fetched original files.
 public struct DAVVolume: Sendable {
     public let root: String
     private let entries: [String: Entry]
@@ -15,11 +14,11 @@ public struct DAVVolume: Sendable {
 
     private struct Entry: Sendable {
         let name: String
-        let file: URL?
+        let read: (@Sendable (Range<Int>) async throws -> Data)?
         let length: Int
         let modified: Date
         let contentType: String
-        var isDirectory: Bool { file == nil }
+        var isDirectory: Bool { read == nil }
     }
 
     public init(files: [URL], session: String = UUID().uuidString) throws {
@@ -29,7 +28,7 @@ public struct DAVVolume: Sendable {
         let now = Date()
         var entries = [String: Entry]()
         for (path, name) in [(root, "RICOH GR IV"), (root + "DCIM/", "DCIM"), (root + "DCIM/100RICOH/", "100RICOH")] {
-            entries[path] = Entry(name: name, file: nil, length: 0, modified: now, contentType: "httpd/unix-directory")
+            entries[path] = Entry(name: name, read: nil, length: 0, modified: now, contentType: "httpd/unix-directory")
         }
         for file in files {
             let filename = file.lastPathComponent
@@ -45,11 +44,71 @@ public struct DAVVolume: Sendable {
             }
             let path = root + "DCIM/100RICOH/" + filename
             guard entries[path] == nil else { throw CameraError.existingFile }
-            entries[path] = Entry(name: filename, file: file, length: size,
+            entries[path] = Entry(name: filename, read: { range in try Self.readFile(file, range: range) }, length: size,
                                   modified: value.contentModificationDate ?? now,
                                   contentType: ext == "dng" ? "image/x-adobe-dng" : "image/jpeg")
         }
         self.entries = entries
+    }
+
+    public init(photos: [Photo: Int], cache: OriginalCache, session: String = UUID().uuidString) throws {
+        guard session.range(of: #"\A[A-Za-z0-9-]+\z"#, options: .regularExpression) != nil,
+              session.utf8.count <= 128 else { throw CameraError.unsafeName }
+        root = "/\(session)/"
+        let now = Date()
+        var entries: [String: Entry] = [:]
+        func directory(_ path: String, name: String) {
+            entries[path] = Entry(name: name, read: nil, length: 0, modified: now, contentType: "httpd/unix-directory")
+        }
+        directory(root, name: "RICOH GR IV")
+        for (photo, size) in photos {
+            let ext = (photo.filename as NSString).pathExtension.lowercased()
+            guard ["dng", "jpg", "jpeg"].contains(ext), !photo.filename.lowercased().hasSuffix(".thumb.jpg"),
+                  size > 0, size <= 128 * 1024 * 1024 else { throw CameraError.invalidOriginal }
+            let storage = root + photo.storage.rawValue + "/"
+            let dcim = storage + "DCIM/"
+            let folder = dcim + photo.directory + "/"
+            directory(storage, name: photo.storage.rawValue)
+            directory(dcim, name: "DCIM")
+            directory(folder, name: photo.directory)
+            entries[folder + photo.filename] = Entry(name: photo.filename,
+                read: { range in try await cache.read(photo, size: size, range: range) },
+                length: size, modified: now, contentType: ext == "dng" ? "image/x-adobe-dng" : "image/jpeg")
+        }
+        self.entries = entries
+    }
+
+    public static func live(client: CameraClient,
+                            onIndexed: @Sendable (Int) -> Void = { _ in },
+                            onTransfer: @escaping @Sendable (Int64, Double) -> Void = { _, _ in }) async throws -> DAVVolume {
+        try await client.ping()
+        var files: [Photo: Int] = [:]
+        for storage in Storage.allCases {
+            for photo in try await client.list(storage) {
+                let ext = (photo.filename as NSString).pathExtension.lowercased()
+                guard ["dng", "jpg", "jpeg"].contains(ext), !photo.filename.lowercased().hasSuffix(".thumb.jpg") else { continue }
+                let size = try await client.originalSize(photo)
+                guard size <= 128 * 1024 * 1024 else { throw CameraError.invalidOriginal }
+                files[photo] = Int(size)
+            }
+        }
+        let cache = try OriginalCache { photo, folder in
+            let receipt = try await client.download(photo, into: folder)
+            onTransfer(receipt.bytes, receipt.seconds)
+            return receipt.file
+        }
+        onIndexed(files.count)
+        return try DAVVolume(photos: files, cache: cache)
+    }
+
+    private static func readFile(_ file: URL, range: Range<Int>) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(range.lowerBound))
+        guard let data = try handle.read(upToCount: range.count), data.count == range.count else {
+            throw CameraError.incompleteDownload
+        }
+        return data
     }
 
     private func path(_ target: String) -> String? {
@@ -59,7 +118,7 @@ public struct DAVVolume: Sendable {
         return entries[decoded + "/"] != nil ? decoded + "/" : nil
     }
 
-    public func respond(method: String, target: String, headers: [String: String]) -> DAVResponse {
+    public func respond(method: String, target: String, headers: [String: String]) async -> DAVResponse {
         guard let key = path(target), let entry = entries[key] else { return DAVResponse(status: 404) }
         switch method {
         case "OPTIONS": return DAVResponse(status: 200, headers: ["DAV": "1", "Allow": allow, "MS-Author-Via": "DAV"])
@@ -71,7 +130,7 @@ public struct DAVVolume: Sendable {
         case "HEAD", "GET":
             let fields = ["Content-Type": entry.contentType, "Content-Length": String(entry.length),
                           "Last-Modified": Self.httpDate(entry.modified), "ETag": Self.etag(entry), "Accept-Ranges": "bytes"]
-            guard let file = entry.file, method == "GET" else { return DAVResponse(status: 200, headers: fields) }
+            guard let read = entry.read, method == "GET" else { return DAVResponse(status: 200, headers: fields) }
             var range = 0..<entry.length
             var responseHeaders = fields
             var status = 200
@@ -85,13 +144,8 @@ public struct DAVVolume: Sendable {
                 status = 206
             }
             do {
-                // Use a separate descriptor for each request; concurrent readers have independent offsets.
-                let handle = try FileHandle(forReadingFrom: file)
-                defer { try? handle.close() }
-                try handle.seek(toOffset: UInt64(range.lowerBound))
-                guard let data = try handle.read(upToCount: range.count), data.count == range.count else {
-                    return DAVResponse(status: 500)
-                }
+                let data = try await read(range)
+                guard data.count == range.count else { return DAVResponse(status: 500) }
                 return DAVResponse(status: status, headers: responseHeaders, body: data)
             } catch { return DAVResponse(status: 503) }
         default: return DAVResponse(status: 405, headers: ["Allow": allow])
