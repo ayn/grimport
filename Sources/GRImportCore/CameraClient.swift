@@ -76,6 +76,12 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
+struct CameraPhotoMetadata: Decodable, Sendable {
+    let errCode: Int
+    let size: Int64
+    let datetime: String?
+}
+
 struct CameraIdentity: Equatable, Sendable {
     let model: String
     let serial: String
@@ -153,11 +159,14 @@ public final class CameraClient: Sendable {
         ]))
     }
 
-    public func originalSize(_ photo: Photo) async throws -> Int64 {
-        struct Info: Decodable { let errCode: Int; let size: Int64 }
-        let info = try JSONDecoder().decode(Info.self, from: await metadata(photo))
+    func photoMetadata(_ photo: Photo) async throws -> CameraPhotoMetadata {
+        let info = try JSONDecoder().decode(CameraPhotoMetadata.self, from: await metadata(photo))
         guard info.errCode == 200, info.size > 0 else { throw CameraError.invalidResponse }
-        return info.size
+        return info
+    }
+
+    public func originalSize(_ photo: Photo) async throws -> Int64 {
+        try await photoMetadata(photo).size
     }
 
     public func list(_ storage: Storage) async throws -> [Photo] {

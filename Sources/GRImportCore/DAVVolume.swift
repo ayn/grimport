@@ -78,21 +78,20 @@ public struct DAVVolume: Sendable {
         self.entries = entries
     }
 
-    public static func live(client: CameraClient,
+    public static func live(client: CameraClient, selection: LiveSelection = .all,
                             onIndexed: @Sendable (Int) -> Void = { _ in },
                             onTransfer: @escaping @Sendable (Int64, Double) -> Void = { _, _ in }) async throws -> DAVVolume {
         try await client.ping()
         let identity = try await client.identity()
-        var files: [Photo: Int] = [:]
+        var metadata: [Photo: CameraPhotoMetadata] = [:]
         for storage in Storage.allCases {
-            for photo in try await client.list(storage) {
-                let ext = (photo.filename as NSString).pathExtension.lowercased()
-                guard ["dng", "jpg", "jpeg"].contains(ext), !photo.filename.lowercased().hasSuffix(".thumb.jpg") else { continue }
-                let size = try await client.originalSize(photo)
-                guard size <= 128 * 1024 * 1024 else { throw CameraError.invalidOriginal }
-                files[photo] = Int(size)
+            for photo in try await client.list(storage) where selection.includes(photo) {
+                let info = try await client.photoMetadata(photo)
+                guard info.size <= 128 * 1024 * 1024 else { throw CameraError.invalidOriginal }
+                metadata[photo] = info
             }
         }
+        let files = try selection.select(metadata)
         guard try await client.identity() == identity else { throw CameraError.cameraChanged }
         let cache = try OriginalCache { photo, folder in
             guard try await client.identity() == identity else { throw CameraError.cameraChanged }
