@@ -15,14 +15,14 @@ The owner retrieved the existing passphrase and manually joined the AP on macOS.
 | DNG thumbnail | 61,103 | 0.19 s | Separate 720 × 480 JPEG |
 | Range `0-1023` | 32,144,903 | — | HTTP 200, no Content-Range; entire original |
 
-`HEAD` returned HTTP 404. Per-file datetime is an ISO-style local timestamp without offset. Original EXIF contents are retained; filesystem timestamp and independent USB/card checksum comparison remain to be verified.
+`HEAD` returned HTTP 404. Per-file datetime is an ISO-style local timestamp without offset. An independent SHA-256 comparison against the corresponding files on the actual microSD card matched for both the DNG and JPEG, including exact byte counts. This confirms original embedded metadata is retained. The local file creation/modification times did not match the card's filesystem times. The card's FAT timestamps differed from its embedded local capture time by one or two seconds and the sample EXIF did not include a timezone offset. Consequently, exact card-level filesystem timestamps cannot be inferred from `/info`; future staging should use explicit camera timezone and capture-time semantics, or preserve any real filesystem timestamp provided by the camera.
 
 ## Phase 1 checklist
 
 - [x] Manually connect to camera WLAN; verify the route is through Wi-Fi and Ethernet stays active where available.
 - [x] Read model and firmware, enumerate internal and card storage separately, inspect per-photo metadata. Do not record serial numbers, MAC addresses or GPS.
 - [x] Save one original DNG and JPEG plus separate thumbnail, inspect sizes and file signatures.
-- [ ] Compare SHA-256 to the same files copied via USB or card access; report matching or mismatching bytes.
+- [x] Compare SHA-256 to the same files copied via USB or card access; report matching or mismatching bytes.
 - [x] Probe 1024-byte Range, record status, Content-Range and actual byte count.
 - [ ] Record transfer rate, storage-path collision behavior, timestamp semantics, and disconnect/cancel behavior.
 
