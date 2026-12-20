@@ -2,7 +2,7 @@
 
 Wireless Ricoh GR photo import for macOS and Lightroom Classic. The goal is a camera source that appears in Lightroom's own Import dialog, with the same file bytes and workflow as a memory card.
 
-**Development status:** Phase 0/1 diagnostic prototype. Wireless originals, thumbnails, metadata, and storage enumeration have been tested on a GR IV running firmware 1.21; the wireless DNG and JPEG matched independent microSD SHA-256 checksums. Automated BLE connection, mounted storage, native Lightroom import and the menu bar application are subsequent milestones. See [research](docs/research.md), [architecture decision](docs/adr/0001-native-import-source.md) and [hardware tests](docs/hardware-testing.md) for the current evidence.
+**Development status:** Phase 2 diagnostic prototype. Wireless originals, thumbnails, metadata, and storage enumeration have been tested on a GR IV running firmware 1.21; the wireless DNG and JPEG matched independent microSD SHA-256 checksums. A native read-only WebDAV volume was browsed in Lightroom Classic 16.1 and a JPEG was successfully imported; Lightroom recognized the DNG as a duplicate. Live camera-backed mounting, a fresh DNG import, automated BLE connection and the menu bar application are subsequent milestones. See [research](docs/research.md), [architecture decision](docs/adr/0001-native-import-source.md) and [hardware tests](docs/hardware-testing.md) for the current evidence.
 
 ## Build the diagnostic
 

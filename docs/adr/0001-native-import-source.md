@@ -1,6 +1,6 @@
 # ADR 0001: Native import integration experiments
 
-Status: proposed, pending hardware and Lightroom tests.
+Status: proposed; native WebDAV folder-source browsing and JPEG import validated with locally backed originals. Live camera access and fresh RAW import remain pending.
 
 Use Swift for the camera client, with an interface independent of Finder, Lightroom, and connectivity. Start with manually joined WLAN and read-only HTTP. Phase 2 will first attempt a small loopback WebDAV-mounted read-only volume backed by the real photo client. This has a low setup cost on macOS and exercises actual filesystem reads and native import with minimal additional code. Measure open/read behavior, mount lifecycle, file sizes, simultaneous reads, camera disconnect, preview-driven transfers and actual copy/import checksums. Reject the approach if native Lightroom import is unreliable or the client fetches excessive data.
 
