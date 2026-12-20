@@ -1,2 +1,40 @@
-# grimport
-Wireless Ricoh GR photo import for macOS and Lightroom Classic
+# GRImport
+
+Wireless Ricoh GR photo import for macOS and Lightroom Classic. The goal is a camera source that appears in Lightroom's own Import dialog, with the same file bytes and workflow as a memory card.
+
+**Development status:** Phase 0/1 diagnostic prototype. The GR IV is the initial hardware target. Automated BLE connection, mounted storage, native Lightroom import and the menu bar application are subsequent milestones. See [research](docs/research.md), [architecture decision](docs/adr/0001-native-import-source.md) and [hardware tests](docs/hardware-testing.md) for the current evidence.
+
+## Build the diagnostic
+
+On a Mac with Xcode or a Swift 6 toolchain and macOS 14 or later:
+
+```sh
+swift test
+swift build
+```
+
+Join the camera's Wi-Fi network manually. Keep Ethernet connected if available. Then run:
+
+```sh
+swift run grimport-diag ping
+swift run grimport-diag info
+swift run grimport-diag list in
+swift run grimport-diag list sd
+```
+
+Use a file from the listing for a small test (replace the example directory and filename):
+
+```sh
+swift run grimport-diag metadata in 100RICOH R0000001.DNG
+swift run grimport-diag range in 100RICOH R0000001.DNG
+swift run grimport-diag thumbnail in 100RICOH R0000001.DNG ~/Downloads/grimport-test
+swift run grimport-diag download in 100RICOH R0000001.DNG ~/Downloads/grimport-test
+```
+
+Alternatively `swift run grimport-diag sample in ~/Downloads/grimport-test` downloads one RAW and a JPEG, if present. Downloads are staged and validated before being published atomically, and existing files are protected from overwrite. The diagnostic prints local byte counts and SHA-256 values. Keep diagnostic output and test images private.
+
+The HTTP client uses read-only requests, a fixed camera-local endpoint and no cloud services. Phase 1 does not install a Lightroom plug-in or filesystem extension. Images and release packaging will be added as real, tested application milestones are reached.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licensed, with no copied third-party source.

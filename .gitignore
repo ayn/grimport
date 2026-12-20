@@ -1,0 +1,16 @@
+.build/
+.swiftpm/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+*.dng
+*.DNG
+*.jpg
+*.JPG
+*.jpeg
+*.JPEG
+*.mov
+*.MOV
+*.mp4
+*.MP4
+diagnostics/
