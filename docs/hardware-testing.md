@@ -2,7 +2,9 @@
 
 ## Target and initial observations
 
-The development host is an Apple Silicon Mac with macOS 27.3 and Lightroom Classic 16.1. The Swift package builds on this host with Swift 6.4. Actual Ricoh GR IV connectivity, firmware, photos and Lightroom imports remain unverified until the owner enables the camera network.
+The development host is an Apple Silicon Mac with macOS 27.3 and Lightroom Classic 16.1. The Swift package builds on this host with Swift 6.4.
+
+December 20, 2026: a real RICOH GR IV on firmware 1.21 was discovered and connected in pairing mode using an exploratory CoreBluetooth diagnostic. The model and firmware characteristics matched the documented community UUIDs. With the camera already awake, power read as `1`, operation mode as `3`, and WLAN network type as `0`. Writing byte `1` to the WLAN characteristic was acknowledged; the next read returned `1`. Both the SSID and passphrase were readable using the documented UUIDs (values deliberately omitted). The initial CoreWLAN association failed, so no original transfer has been verified yet. Subsequent BLE connections advertised the camera but stalled before discovery despite the existing pairing. Investigate the reconnect lifecycle and user authorization for Wi-Fi scan/association before adding automation. Waking a powered-off camera is still untested.
 
 ## Phase 1 checklist
 
