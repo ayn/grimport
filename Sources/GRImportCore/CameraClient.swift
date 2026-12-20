@@ -13,6 +13,7 @@ public enum CameraError: Error, LocalizedError, Equatable {
     case invalidOriginal
     case incompleteDownload
     case existingFile
+    case cameraChanged
 
     public var errorDescription: String? {
         switch self {
@@ -22,6 +23,7 @@ public enum CameraError: Error, LocalizedError, Equatable {
         case .invalidOriginal: "Downloaded content does not match the requested original format."
         case .incompleteDownload: "The download length did not match the expected size."
         case .existingFile: "The destination file already exists."
+        case .cameraChanged: "The camera changed since this volume was mounted."
         }
     }
 }
@@ -72,6 +74,11 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     ) {
         completionHandler(nil)
     }
+}
+
+struct CameraIdentity: Equatable, Sendable {
+    let model: String
+    let serial: String
 }
 
 public final class CameraClient: Sendable {
@@ -125,6 +132,20 @@ public final class CameraClient: Sendable {
     public func ping() async throws { _ = try await data(Self.request("/v1/ping")) }
 
     public func properties() async throws -> Data { try await data(Self.request("/v1/props")) }
+
+    func identity() async throws -> CameraIdentity {
+        struct Properties: Decodable {
+            let errCode: Int
+            let model: String
+            let serialNo: String
+        }
+        let properties = try JSONDecoder().decode(Properties.self, from: await self.properties())
+        guard properties.errCode == 200, properties.model.hasPrefix("RICOH GR"),
+              !properties.serialNo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CameraError.invalidResponse
+        }
+        return CameraIdentity(model: properties.model, serial: properties.serialNo)
+    }
 
     public func metadata(_ photo: Photo) async throws -> Data {
         try await data(Self.request("/v1/photos/\(photo.directory)/\(photo.filename)/info", query: [
