@@ -4,15 +4,26 @@
 
 The development host is an Apple Silicon Mac with macOS 27.3 and Lightroom Classic 16.1. The Swift package builds on this host with Swift 6.4.
 
-December 20, 2026: a real RICOH GR IV on firmware 1.21 was discovered and connected in pairing mode using an exploratory CoreBluetooth diagnostic. The model and firmware characteristics matched the documented community UUIDs. With the camera already awake, power read as `1`, operation mode as `3`, and WLAN network type as `0`. Writing byte `1` to the WLAN characteristic was acknowledged; the next read returned `1`. Both the SSID and passphrase were readable using the documented UUIDs (values deliberately omitted). The initial CoreWLAN association failed, so no original transfer has been verified yet. Subsequent BLE connections advertised the camera but stalled before discovery despite the existing pairing. Investigate the reconnect lifecycle and user authorization for Wi-Fi scan/association before adding automation. Waking a powered-off camera is still untested.
+December 20, 2026: a real RICOH GR IV on firmware 1.21 was discovered and connected in pairing mode using an exploratory CoreBluetooth diagnostic. The model and firmware characteristics matched the documented community UUIDs. With the camera already awake, power read as `1`, operation mode as `3`, and WLAN network type as `0`. Writing byte `1` to the WLAN characteristic was acknowledged; the next read returned `1`. Both the SSID and passphrase were readable using the documented UUIDs (values deliberately omitted). The initial CoreWLAN association failed. Subsequent BLE connections advertised the camera but stalled before discovery despite the existing pairing. Investigate reconnect lifecycle and Wi-Fi scan/association authorization before adding automation. Waking a powered-off camera is still untested.
+
+The owner retrieved the existing passphrase and manually joined the AP on macOS. Ethernet remained accessible for remote testing and the camera route used the Mac's Wi-Fi interface. The Swift diagnostic received HTTP 200 from `/v1/ping`, confirmed the model/firmware and battery property from `/v1/props`, enumerated internal storage and the microSD card, and downloaded an original RAW+JPEG pair. Card storage was advertised as `sd1`; `sd` returned HTTP 400. The `/info` metadata sizes matched both wireless downloads. The diagnostic now validates the metadata size as well as HTTP content length. Private filenames, hashes and images are omitted from the report.
+
+| Physical transfer | Bytes | Time | Observation |
+|---|---:|---:|---|
+| Original DNG | 32,144,903 | 3.38 s | TIFF-family RAW, metadata resolution 6192 × 4128 |
+| Original JPEG | 13,830,919 | 1.27 s | JPEG, 6192 × 4128 |
+| DNG thumbnail | 61,103 | 0.19 s | Separate 720 × 480 JPEG |
+| Range `0-1023` | 32,144,903 | — | HTTP 200, no Content-Range; entire original |
+
+`HEAD` returned HTTP 404. Per-file datetime is an ISO-style local timestamp without offset. An independent SHA-256 comparison against the corresponding files on the actual microSD card matched for both the DNG and JPEG, including exact byte counts. This confirms original embedded metadata is retained. The local file creation/modification times did not match the card's filesystem times. The card's FAT timestamps differed from its embedded local capture time by one or two seconds and the sample EXIF did not include a timezone offset. Consequently, exact card-level filesystem timestamps cannot be inferred from `/info`; future staging should use explicit camera timezone and capture-time semantics, or preserve any real filesystem timestamp provided by the camera.
 
 ## Phase 1 checklist
 
-- [ ] Manually connect to camera WLAN; verify the route is through Wi-Fi and Ethernet stays active where available.
-- [ ] Read model and firmware, enumerate internal and card storage separately, inspect per-photo metadata. Do not record serial numbers, MAC addresses or GPS.
-- [ ] Save one original DNG and JPEG plus separate thumbnail, inspect sizes and file signatures.
-- [ ] Compare SHA-256 to the same files copied via USB or card access; report matching or mismatching bytes.
-- [ ] Probe 1024-byte Range, record status, Content-Range and actual byte count.
+- [x] Manually connect to camera WLAN; verify the route is through Wi-Fi and Ethernet stays active where available.
+- [x] Read model and firmware, enumerate internal and card storage separately, inspect per-photo metadata. Do not record serial numbers, MAC addresses or GPS.
+- [x] Save one original DNG and JPEG plus separate thumbnail, inspect sizes and file signatures.
+- [x] Compare SHA-256 to the same files copied via USB or card access; report matching or mismatching bytes.
+- [x] Probe 1024-byte Range, record status, Content-Range and actual byte count.
 - [ ] Record transfer rate, storage-path collision behavior, timestamp semantics, and disconnect/cancel behavior.
 
 Use an isolated folder outside the repository. Never send test images or their private metadata to public services. The camera network must be manually enabled for the first HTTP test; BLE-assisted wake and Wi-Fi connection are subsequent validation steps.

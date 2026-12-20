@@ -23,6 +23,21 @@ final class CameraTests: XCTestCase {
         } catch CameraError.existingFile { }
     }
 
+    @MainActor
+    func testOriginalWithMismatchedCameraMetadataNeverAppearsInDestination() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockCamera.self]
+        let client = CameraClient(configuration: configuration)
+        let photo = try Photo(storage: .card, directory: "100RICOH", filename: "R0000002.DNG")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        do {
+            _ = try await client.download(photo, into: directory)
+            XCTFail("A metadata size mismatch must fail validation")
+        } catch CameraError.incompleteDownload { }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(photo.filename).path))
+    }
+
     func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
         let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
         let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)
@@ -41,6 +56,8 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(request.url?.absoluteString, "http://192.168.0.1/v1/photos/100RICOH/R0000001.DNG?storage=in")
         let thumbnail = CameraClient.fileRequest(photo, variant: .thumbnail)
         XCTAssertTrue(thumbnail.url!.absoluteString.contains("size=thumb"))
+        let cardPhoto = try Photo(storage: .card, directory: "100RICOH", filename: "R0000001.DNG")
+        XCTAssertEqual(CameraClient.fileRequest(cardPhoto, variant: .original).url?.query, "storage=sd1")
     }
 
     func testRangeMustReturnExactRequestedBytes() throws {
@@ -75,7 +92,11 @@ private final class MockCamera: URLProtocol, @unchecked Sendable {
         case "/v1/ping": bytes = Data("{}".utf8)
         case "/v1/photos":
             bytes = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG"]}]}"#.utf8)
-        case "/v1/photos/100RICOH/R0000001.DNG": bytes = Self.raw
+        case "/v1/photos/100RICOH/R0000001.DNG/info":
+            bytes = Data(#"{"errCode":200,"size":12}"#.utf8)
+        case "/v1/photos/100RICOH/R0000002.DNG/info":
+            bytes = Data(#"{"errCode":200,"size":13}"#.utf8)
+        case "/v1/photos/100RICOH/R0000001.DNG", "/v1/photos/100RICOH/R0000002.DNG": bytes = Self.raw
         default:
             client?.urlProtocol(self, didFailWithError: CameraError.invalidResponse)
             return
