@@ -24,6 +24,25 @@ final class CameraTests: XCTestCase {
     }
 
     @MainActor
+    func testDownloadReportsExpectedAndValidatedByteCounts() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockCamera.self]
+        let client = CameraClient(configuration: configuration)
+        let photo = try Photo(storage: .card, directory: "100RICOH", filename: "R0000001.DNG")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let events = ProgressEvents()
+        let receipt = try await client.download(photo, into: directory, onProgress: { bytes, expected in
+            events.append(bytes: bytes, expected: expected)
+        })
+        let values = events.values()
+        XCTAssertEqual(values.first?.bytes, 0)
+        XCTAssertEqual(values.first?.expected, 12)
+        XCTAssertEqual(values.last?.bytes, receipt.bytes)
+        XCTAssertEqual(values.last?.expected, 12)
+    }
+
+    @MainActor
     func testOriginalWithMismatchedCameraMetadataNeverAppearsInDestination() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockCamera.self]
@@ -166,6 +185,7 @@ final class CameraTests: XCTestCase {
         let photo = try Photo(storage: .internalMemory, directory: "100RICOH", filename: "R0000001.DNG")
         let request = CameraClient.fileRequest(photo, variant: .original)
         XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.timeoutInterval, 15)
         XCTAssertEqual(request.url?.absoluteString, "http://192.168.0.1/v1/photos/100RICOH/R0000001.DNG?storage=in")
         let thumbnail = CameraClient.fileRequest(photo, variant: .thumbnail)
         XCTAssertTrue(thumbnail.url!.absoluteString.contains("size=thumb"))
@@ -318,5 +338,18 @@ private final class FailingStageCamera: MockCamera, @unchecked Sendable {
         guard url.path.hasSuffix("/info") else { return nil }
         let size = url.path.contains("R0000002") ? 12 : 13
         return Data("{\"errCode\":200,\"size\":\(size)}".utf8)
+    }
+}
+
+final class ProgressEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [(bytes: Int64, expected: Int64?)] = []
+
+    func append(bytes: Int64, expected: Int64?) {
+        lock.withLock { events.append((bytes, expected)) }
+    }
+
+    func values() -> [(bytes: Int64, expected: Int64?)] {
+        lock.withLock { events }
     }
 }

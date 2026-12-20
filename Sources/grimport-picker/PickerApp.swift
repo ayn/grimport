@@ -36,10 +36,13 @@ final class PickerModel {
     var error: String?
     var progress = 0
     var total = 0
+    var fileBytes: Int64 = 0
+    var fileTotal: Int64?
     var staged: URL?
     private var session: PickerSession?
     private var previewTask: Task<Void, Never>?
     private var transferTask: Task<Void, Never>?
+    private var transferID: UUID?
 
     var visible: [CameraCapture] {
         captures.filter { !$0.originals(format: format).isEmpty }
@@ -102,9 +105,13 @@ final class PickerModel {
         staging = true
         error = nil
         progress = 0
+        fileBytes = 0
+        fileTotal = nil
         total = selectedFileCount
         let ids = selected
         let format = format
+        let id = UUID()
+        transferID = id
         previewTask?.cancel()
         transferTask = Task {
             await previewTask?.value
@@ -112,12 +119,20 @@ final class PickerModel {
             do {
                 let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("GRImport/Imports")
-                let batch = try await session.stage(captureIDs: ids, format: format, into: root) { done, count in
+                let batch = try await session.stage(captureIDs: ids, format: format, into: root, onProgress: { done, count in
                     await MainActor.run {
                         self.progress = done
                         self.total = count
+                        self.fileBytes = 0
+                        self.fileTotal = nil
                     }
-                }
+                }, onFileProgress: { index, bytes, expected in
+                    Task { @MainActor in
+                        guard self.staging, self.transferID == id, self.progress == index else { return }
+                        self.fileBytes = max(self.fileBytes, bytes)
+                        self.fileTotal = expected
+                    }
+                })
                 staged = batch
                 if let index = CommandLine.arguments.firstIndex(of: "--result-file"),
                    CommandLine.arguments.indices.contains(index + 1) {
@@ -125,10 +140,14 @@ final class PickerModel {
                     try Data(batch.path.utf8).write(to: result, options: .withoutOverwriting)
                     NSApp.terminate(nil)
                 }
-            } catch is CancellationError {
+            } catch where Task.isCancelled {
                 startPreviews()
             } catch {
-                self.error = error.localizedDescription
+                if let networkError = error as? URLError, [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains(networkError.code) {
+                    self.error = "Camera connection interrupted. Reconnect its Wi-Fi and try again."
+                } else {
+                    self.error = error.localizedDescription
+                }
                 startPreviews()
             }
         }
@@ -251,6 +270,10 @@ struct PickerView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func formattedBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let error = model.error, !model.captures.isEmpty {
@@ -258,7 +281,14 @@ struct PickerView: View {
             }
             if model.staging {
                 ProgressView(value: Double(model.progress), total: Double(max(1, model.total))) {
-                    Text("Downloading \(model.progress) of \(model.total) originals")
+                    Text("Downloading \(min(model.progress + 1, model.total)) of \(model.total) originals")
+                }
+                if let expected = model.fileTotal, expected > 0 {
+                    ProgressView(value: Double(min(model.fileBytes, expected)), total: Double(expected)) {
+                        Text("\(formattedBytes(model.fileBytes)) of \(formattedBytes(expected))")
+                    }
+                } else {
+                    Text("Connecting to the camera…").foregroundStyle(.secondary)
                 }
             }
             HStack {

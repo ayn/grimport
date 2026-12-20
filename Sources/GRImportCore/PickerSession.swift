@@ -51,7 +51,8 @@ public struct PickerSession: Sendable {
     }
 
     public func stage(captureIDs: Set<String>, format: LiveSelection.Format, into root: URL,
-                      onProgress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> URL {
+                      onProgress: @Sendable (Int, Int) async -> Void = { _, _ in },
+                      onFileProgress: @escaping @Sendable (Int, Int64, Int64?) -> Void = { _, _, _ in }) async throws -> URL {
         let selected = captures.filter { captureIDs.contains($0.id) }
         guard !selected.isEmpty, selected.count == captureIDs.count else { throw CameraError.invalidResponse }
         let photos = selected.flatMap { $0.originals(format: format) }
@@ -69,7 +70,9 @@ public struct PickerSession: Sendable {
             try await checkCamera()
             let folder = staging.appendingPathComponent(photo.storage.rawValue)
                 .appendingPathComponent("DCIM").appendingPathComponent(photo.directory)
-            _ = try await client.download(photo, into: folder)
+            _ = try await client.download(photo, into: folder, onProgress: { received, expected in
+                onFileProgress(index, received, expected)
+            })
             try await checkCamera()
             await onProgress(index + 1, photos.count)
         }

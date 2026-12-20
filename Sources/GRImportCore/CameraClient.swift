@@ -76,6 +76,64 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
+final class DownloadProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDownloadTask?
+    private var cancelled = false
+
+    func cancel() {
+        let active = lock.withLock {
+            cancelled = true
+            return task
+        }
+        active?.cancel()
+    }
+
+    func download(session: URLSession, request: URLRequest, expected: Int64?,
+                  report: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> (URL, URLResponse) {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.downloadTask(with: request) { temporary, response, error in
+                    if let error { continuation.resume(throwing: error); return }
+                    guard let temporary, let response else {
+                        continuation.resume(throwing: CameraError.invalidResponse)
+                        return
+                    }
+                    let destination = FileManager.default.temporaryDirectory.appendingPathComponent("grimport-transfer-\(UUID().uuidString)")
+                    do {
+                        // The completion-handler URL is valid only during the callback.
+                        try FileManager.default.moveItem(at: temporary, to: destination)
+                        continuation.resume(returning: (destination, response))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+                let shouldCancel = lock.withLock {
+                    self.task = task
+                    return cancelled
+                }
+                if shouldCancel { task.cancel() }
+                task.resume()
+                // Foundation's task counters are safe to observe while the OS streams to disk.
+                Task {
+                    var previous: Int64 = 0
+                    while task.state != .completed && task.state != .canceling {
+                        let bytes = task.countOfBytesReceived
+                        if bytes > previous {
+                            previous = bytes
+                            let responseSize = task.countOfBytesExpectedToReceive
+                            report(bytes, expected ?? (responseSize > 0 ? responseSize : nil))
+                        }
+                        try? await Task.sleep(for: .milliseconds(200))
+                    }
+                }
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+}
+
 struct CameraPhotoMetadata: Decodable, Sendable {
     let errCode: Int
     let size: Int64
@@ -110,7 +168,7 @@ public final class CameraClient: Sendable {
         components.host = "192.168.0.1"
         components.path = path
         if !query.isEmpty { components.queryItems = query }
-        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData)
+        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.httpMethod = "GET"
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         return request
@@ -239,14 +297,24 @@ public final class CameraClient: Sendable {
         }
     }
 
-    public func download(_ photo: Photo, variant: FileVariant = .original, into directory: URL) async throws -> TransferReceipt {
+    public func download(_ photo: Photo, variant: FileVariant = .original, into directory: URL,
+                         onProgress: (@Sendable (Int64, Int64?) -> Void)? = nil) async throws -> TransferReceipt {
         let manager = FileManager.default
         let name = variant == .thumbnail ? photo.filename + ".thumb.jpg" : photo.filename
         let destination = directory.appendingPathComponent(name, isDirectory: false)
         guard !manager.fileExists(atPath: destination.path) else { throw CameraError.existingFile }
         let started = Date()
         let metadataBytes = variant == .original ? try await originalSize(photo) : nil
-        let (temporary, response) = try await session.download(for: Self.fileRequest(photo, variant: variant))
+        onProgress?(0, metadataBytes)
+        let request = Self.fileRequest(photo, variant: variant)
+        let temporary: URL
+        let response: URLResponse
+        if let onProgress {
+            (temporary, response) = try await DownloadProgress().download(session: session, request: request,
+                                                                          expected: metadataBytes, report: onProgress)
+        } else {
+            (temporary, response) = try await session.download(for: request)
+        }
         defer { try? manager.removeItem(at: temporary) }
         let http = try Self.checked(response)
         let bytes = try Self.fileSize(temporary)
@@ -276,6 +344,7 @@ public final class CameraClient: Sendable {
         try Task.checkCancellation()
         // A hard link publishes the completed file atomically and fails if the name already exists.
         try manager.linkItem(at: staging, to: destination)
+        onProgress?(bytes, metadataBytes ?? expected)
         return TransferReceipt(file: destination, bytes: bytes, expectedBytes: expected, metadataBytes: metadataBytes,
                                seconds: Date().timeIntervalSince(started), sha256: digest.finalize().map { String(format: "%02x", $0) }.joined())
     }
