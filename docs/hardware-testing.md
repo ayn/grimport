@@ -55,3 +55,10 @@ A separate live volume was mounted with `--raw-only --latest 10`, indexing only 
 
 
 The full-volume experiment eventually recorded 115 successful original transfers totaling 2.90 GB and the ten-RAW filtered volume fetched all ten originals (333.5 MB). The owner reported that Lightroom appeared to crash; no causal claim is made. They selected the thumbnail preselection workflow. The SwiftUI helper and local plug-in bundle build successfully and the helper launches on macOS. The new camera session tests verify separate thumbnail reads, selected original staging, rejection of unknown selections, and failure cleanup. Camera Wi-Fi was offline when the helper was launched; physical thumbnail rendering, staging and the Lightroom plug-in handoff remain to be verified together.
+
+
+### Single-original wireless reliability
+
+After the owner reported a slow single-RAW transfer in the picker, the Mac retained its camera-network address but camera HTTP and ICMP requests timed out. No original had reached the private staging batch. After reconnecting, the same 32,144,903-byte DNG completed using the standalone HTTP diagnostic in 130.20 s and matched the previous independent original. A second direct HTTP attempt, capped at 60 s, received 8,572,216 bytes before timing out with the camera endpoint again unavailable. These results are independent of Lightroom and substantially worse than the earlier 3.38 s transfer. The root cause of the unstable connection remains unverified.
+
+The picker now reports received and expected bytes per original in addition to completed-file count. A real loopback HTTP test verifies intermediate progress during an intentionally delayed transfer. Each camera request explicitly uses a 15-second inactivity timeout; a progressing download may take longer. The user can reconnect and retry after a network error. This improves observability and failure handling; reliable camera WLAN throughput still requires physical testing.
