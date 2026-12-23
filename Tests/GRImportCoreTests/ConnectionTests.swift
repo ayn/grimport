@@ -241,6 +241,12 @@ final class ConnectionTests: XCTestCase {
 
 @MainActor
 final class BluetoothProfileTests: XCTestCase {
+    func testInitialModelReadAllowsTimeForPairingConfirmation() {
+        XCTAssertEqual(MacBluetoothTransport.readTimeout(for: .model), .seconds(60))
+        XCTAssertEqual(MacBluetoothTransport.readTimeout(for: .serial), .seconds(8))
+        XCTAssertEqual(MacBluetoothTransport.readTimeout(for: .network), .seconds(8))
+    }
+
     func testDiscoverRequiredPrimaryServices() {
         XCTAssertEqual(MacBluetoothTransport.serviceUUIDs.map(\.uuidString), [
             "9A5ED1C5-74CC-4C50-B5B6-66A48E7CCFF1",
