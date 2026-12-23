@@ -108,12 +108,18 @@ public final class MacBluetoothTransport: NSObject, RicohBLETransport, @preconcu
         }
     }
 
+    static func readTimeout(for characteristic: RicohCharacteristic) -> Duration {
+        // The first protected model read can trigger a system pairing prompt.
+        // Allow time to confirm on both the Mac and camera.
+        characteristic == .model ? .seconds(60) : .seconds(8)
+    }
+
     public func read(_ characteristic: RicohCharacteristic) async throws -> Data {
         guard let peripheral, let value = characteristics[characteristic],
               peripheral.state == .connected, value.properties.contains(.read) else {
             throw ConnectionError.bluetoothDisconnected
         }
-        return try await perform(.read(characteristic), timeout: .seconds(8)) {
+        return try await perform(.read(characteristic), timeout: Self.readTimeout(for: characteristic)) {
             peripheral.readValue(for: value)
         }
     }
