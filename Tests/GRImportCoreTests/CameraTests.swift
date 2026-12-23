@@ -140,6 +140,36 @@ final class CameraTests: XCTestCase {
     }
 
     @MainActor
+    func testPickerPreviewReadsOrientationFromSameStorageWithoutOriginalDownload() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OrientationCamera.self]
+        OrientationCamera.reset()
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        let capture = try XCTUnwrap(session.captures.first)
+        let result = try await session.previewImage(captureID: capture.id)
+        let preview = try XCTUnwrap(result)
+        XCTAssertEqual(preview.width, 40)
+        XCTAssertEqual(preview.height, 60)
+        XCTAssertEqual(OrientationCamera.metadataRequests, 1)
+        XCTAssertEqual(OrientationCamera.originalRequests, 0)
+    }
+
+    @MainActor
+    func testPickerPreviewWithEmbeddedOrientationSkipsMetadataRequest() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [EmbeddedOrientationCamera.self]
+        OrientationCamera.reset()
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        let capture = try XCTUnwrap(session.captures.first)
+        let result = try await session.previewImage(captureID: capture.id)
+        let preview = try XCTUnwrap(result)
+        XCTAssertEqual(preview.width, 40)
+        XCTAssertEqual(preview.height, 60)
+        XCTAssertEqual(OrientationCamera.metadataRequests, 0)
+        XCTAssertEqual(OrientationCamera.originalRequests, 0)
+    }
+
+    @MainActor
     func testPickerRejectsUnknownSelectionBeforePublishingBatch() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [PickerCamera.self]
@@ -348,6 +378,42 @@ private final class PickerCamera: MockCamera, @unchecked Sendable {
     }
 
     override func originalRequested() { Self.lock.withLock { Self.count += 1 } }
+}
+
+private class OrientationCamera: MockCamera, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var metadataCount = 0
+    nonisolated(unsafe) private static var originalCount = 0
+
+    static func reset() { lock.withLock { metadataCount = 0; originalCount = 0 } }
+    static var metadataRequests: Int { lock.withLock { metadataCount } }
+    static var originalRequests: Int { lock.withLock { originalCount } }
+
+    override func listing(_ url: URL) -> Data {
+        if url.query == "storage=in" { return Data(#"{"dirs":[]}"#.utf8) }
+        return super.listing(url)
+    }
+
+    override func thumbnail(_ url: URL) -> Data? {
+        guard url.query?.contains("size=thumb") == true else { return nil }
+        return try? PreviewImageTests.jpeg(orientation: nil)
+    }
+
+    override func metadata(_ url: URL) -> Data? {
+        guard url.path.hasSuffix("/info") else { return nil }
+        Self.lock.withLock { Self.metadataCount += 1 }
+        guard url.query == "storage=sd1" else { return Data(#"{"errCode":400}"#.utf8) }
+        return Data(#"{"errCode":200,"size":12,"orientation":6}"#.utf8)
+    }
+
+    override func originalRequested() { Self.lock.withLock { Self.originalCount += 1 } }
+}
+
+private final class EmbeddedOrientationCamera: OrientationCamera, @unchecked Sendable {
+    override func thumbnail(_ url: URL) -> Data? {
+        guard url.query?.contains("size=thumb") == true else { return nil }
+        return try? PreviewImageTests.jpeg(orientation: 8)
+    }
 }
 
 private final class FailingStageCamera: MockCamera, @unchecked Sendable {

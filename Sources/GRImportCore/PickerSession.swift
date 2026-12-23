@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public struct CameraCapture: Identifiable, Sendable {
@@ -47,15 +48,36 @@ public struct PickerSession: Sendable {
         return PickerSession(captures: captures, client: client, identity: identity, ensureLink: ensureLink)
     }
 
-    public func thumbnail(captureID: String) async throws -> Data {
+    private func previewPhoto(captureID: String) throws -> Photo {
         guard let capture = captures.first(where: { $0.id == captureID }),
               let photo = capture.originals(format: .jpeg).first ?? capture.files.first else {
             throw CameraError.invalidResponse
         }
+        return photo
+    }
+
+    public func thumbnail(captureID: String) async throws -> Data {
+        let photo = try previewPhoto(captureID: captureID)
         try await checkCamera()
         let preview = try await client.thumbnailData(photo)
         try await checkCamera()
         return preview
+    }
+
+    public func previewImage(captureID: String) async throws -> CGImage? {
+        let photo = try previewPhoto(captureID: captureID)
+        try await checkCamera()
+        let data = try await client.thumbnailData(photo)
+        let orientation: Int?
+        if PreviewImage.hasEmbeddedOrientation(data) {
+            orientation = nil
+        } else {
+            // Orientation is optional and older firmware may not return it.
+            orientation = try? await client.photoOrientation(photo)
+        }
+        try Task.checkCancellation()
+        try await checkCamera()
+        return PreviewImage.decode(data, fallbackOrientation: orientation)
     }
 
     public func stage(captureIDs: Set<String>, format: LiveSelection.Format, into root: URL,
