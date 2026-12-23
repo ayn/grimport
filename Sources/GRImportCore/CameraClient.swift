@@ -231,6 +231,16 @@ public final class CameraClient: Sendable {
         ]))
     }
 
+    func photoOrientation(_ photo: Photo) async throws -> Int? {
+        struct Orientation: Decodable {
+            let errCode: Int
+            let orientation: Int?
+        }
+        let info = try JSONDecoder().decode(Orientation.self, from: await metadata(photo))
+        guard info.errCode == 200 else { throw CameraError.invalidResponse }
+        return info.orientation.flatMap { (1...8).contains($0) ? $0 : nil }
+    }
+
     func photoMetadata(_ photo: Photo) async throws -> CameraPhotoMetadata {
         let info = try JSONDecoder().decode(CameraPhotoMetadata.self, from: await metadata(photo))
         guard info.errCode == 200, info.size > 0 else { throw CameraError.invalidResponse }

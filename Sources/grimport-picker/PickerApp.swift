@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @Observable
 final class PickerModel {
     var captures: [CameraCapture] = []
-    var previews: [String: NSImage] = [:]
+    var previews: [String: CGImage] = [:]
     var failedPreviews: Set<String> = []
     var selected: Set<String> = []
     var format: LiveSelection.Format = .both {
@@ -224,9 +224,9 @@ final class PickerModel {
             for capture in pending {
                 guard !Task.isCancelled else { return }
                 do {
-                    let data = try await session.thumbnail(captureID: capture.id)
+                    let image = try await session.previewImage(captureID: capture.id)
                     guard !Task.isCancelled else { return }
-                    if let image = NSImage(data: data) {
+                    if let image {
                         self?.previews[capture.id] = image
                         self?.failedPreviews.remove(capture.id)
                     } else {
@@ -413,7 +413,7 @@ struct PickerView: View {
                         .fill(Color(nsColor: .controlBackgroundColor))
                         .overlay {
                             if let image = model.previews[capture.id] {
-                                Image(nsImage: image).resizable().scaledToFit()
+                                Image(decorative: image, scale: 1, orientation: .up).resizable().scaledToFit()
                             } else if model.failedPreviews.contains(capture.id) {
                                 Image(systemName: "photo").foregroundStyle(.secondary)
                             } else {

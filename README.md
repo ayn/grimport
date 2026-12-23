@@ -53,7 +53,7 @@ The GR IV ignores HTTP Range requests, so the first read of each original downlo
 
 ### Thumbnail picker and Lightroom plug-in prototype
 
-The full-card live volume is useful for testing filesystem compatibility, but Lightroom preview generation can require gigabytes of camera transfers. The picker uses the separate camera JPEG thumbnail endpoint, lets you select captures and a RAW/JPEG format, and downloads only selected originals into a new private local batch. Lightroom retains its native Import dialog and standard copy, organization, duplicate and develop settings.
+The full-card live volume is useful for testing filesystem compatibility, but Lightroom preview generation can require gigabytes of camera transfers. The picker uses the separate camera JPEG thumbnail endpoint, lets you select captures and a RAW/JPEG format, and downloads only selected originals into a new private local batch. Previews apply embedded EXIF orientation, or the camera’s per-photo orientation when the thumbnail omits it. This needs only the small thumbnail and optional metadata request. Lightroom retains its native Import dialog and standard copy, organization, duplicate and develop settings.
 
 On macOS, build the local proof of concept:
 
