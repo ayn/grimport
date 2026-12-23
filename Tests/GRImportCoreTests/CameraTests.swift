@@ -289,6 +289,26 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
     }
 
+    @MainActor
+    func testPickerDiscardRemovesHiddenInterruptedBatch() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResumeStageCamera.self]
+        ResumeStageCamera.reset()
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await session.stage(captureIDs: Set(session.captures.map(\.id)), format: .raw, into: root, resumeInterrupted: true)
+            XCTFail("The second original must fail")
+        } catch is URLError {}
+        let pending = await session.hasPendingBatch
+        XCTAssertTrue(pending)
+        await session.discardPendingBatch()
+        let discarded = await session.hasPendingBatch
+        XCTAssertFalse(discarded)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
     func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
         let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
         let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)

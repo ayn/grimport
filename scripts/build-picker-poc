@@ -2,6 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if pgrep -x grimport-picker >/dev/null; then
+    echo "Close GRImport before replacing and signing its installed helper." >&2
+    exit 1
+fi
+
 swift build --product grimport-picker
 bin_dir="$(swift build --show-bin-path)"
 output="$PWD/.build/GRImport.lrplugin"

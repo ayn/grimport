@@ -81,7 +81,7 @@ final class PickerModel {
 
     var bluetoothDiagnosticState: String { bluetooth?.diagnosticState ?? "Bluetooth not initialized" }
 
-    var needsCleanup: Bool { connection != nil || staging || connecting }
+    var needsCleanup: Bool { session != nil || connection != nil || staging || connecting }
     var hasCameraSession: Bool { session != nil }
 
     var visible: [CameraCapture] {
@@ -308,12 +308,10 @@ final class PickerModel {
             } catch where Task.isCancelled {
                 // The interrupted batch is removed by the session.
             } catch {
-                if let networkError = error as? URLError, [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains(networkError.code) {
-                    if await session.hasPendingBatch {
-                        self.error = "Camera connection interrupted. Reconnect its Wi-Fi and select Continue to Lightroom to resume the remaining originals."
-                    } else {
-                        self.error = "Camera connection interrupted. Reconnect its Wi-Fi and try again."
-                    }
+                if await session.hasPendingBatch {
+                    self.error = "Camera connection interrupted. Reconnect its Wi-Fi and select Continue to Lightroom to resume the remaining originals."
+                } else if let networkError = error as? URLError, [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains(networkError.code) {
+                    self.error = "Camera connection interrupted. Reconnect its Wi-Fi and try again."
                 } else {
                     self.error = error.localizedDescription
                     startPreviews()
