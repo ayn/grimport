@@ -22,8 +22,6 @@ struct GRImportPickerApp: App {
                             try? FileHandle.standardError.write(contentsOf: Data((error + "\n").utf8))
                         }
                         NSApp.terminate(nil)
-                    } else {
-                        await model.load()
                     }
                 }
         }
@@ -84,6 +82,7 @@ final class PickerModel {
     var bluetoothDiagnosticState: String { bluetooth?.diagnosticState ?? "Bluetooth not initialized" }
 
     var needsCleanup: Bool { connection != nil || staging || connecting }
+    var hasCameraSession: Bool { session != nil }
 
     var visible: [CameraCapture] {
         captures.filter { !$0.originals(format: format).isEmpty }
@@ -343,9 +342,9 @@ struct PickerView: View {
                 ProgressView("Reading camera storage…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.captures.isEmpty {
                 ContentUnavailableView {
-                    Label("No photos available", systemImage: "camera")
+                    Label(model.error == nil && !model.hasCameraSession ? "Connect your camera" : "No photos available", systemImage: "camera")
                 } description: {
-                    Text(model.error ?? "Connect your Mac to the camera’s Wi-Fi.")
+                    Text(model.error ?? (model.hasCameraSession ? "No photos found in camera storage." : "Connect over Bluetooth, or use the current Wi-Fi connection if you have already joined the camera network."))
                 } actions: {
                     Button("Connect Camera") { showConnection = true }
                         .buttonStyle(.borderedProminent)

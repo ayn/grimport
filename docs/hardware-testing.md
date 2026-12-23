@@ -74,3 +74,7 @@ Repeat the single-original benchmark with the same DNG and JPEG in the manual HT
 ### Thumbnail orientation
 
 December 23, 2026: ImageIO and the camera metadata fallback were tested against synthetic asymmetric JPEGs covering all eight EXIF orientation values, including mirrored orientations, absent metadata and invalid orientation values. A mock camera test verifies the metadata request uses the selected photo's storage and never requests original bytes; embedded orientation avoids the extra metadata request. A previously downloaded landscape GR IV thumbnail had no embedded orientation tag. The community [Ricoh protocol schema](https://github.com/Nielk74/ricoh-gr3-android/blob/main/research/references/ricoh-wireless-protocol/openapi.yaml) describes the per-photo orientation field using EXIF values 1–8. The camera was offline during this change, so the orientation of a real portrait GR IV thumbnail and the per-photo metadata fallback still need physical validation.
+
+### Disconnected picker launch
+
+Regression check: with the camera off and the Mac on its normal network, launch the helper from Finder or Lightroom. The picker should immediately offer Connect Camera and Use Current Wi-Fi without reading storage. Connect Camera should start Bluetooth discovery, while Use Current Wi-Fi should explicitly attempt the HTTP connection. Once a camera is connected, an empty storage listing should report that no photos were found.
