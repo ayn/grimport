@@ -81,7 +81,7 @@ final class PickerModel {
 
     var bluetoothDiagnosticState: String { bluetooth?.diagnosticState ?? "Bluetooth not initialized" }
 
-    var needsCleanup: Bool { connection != nil || staging || connecting }
+    var needsCleanup: Bool { session != nil || connection != nil || staging || connecting }
     var hasCameraSession: Bool { session != nil }
 
     var visible: [CameraCapture] {
@@ -107,6 +107,7 @@ final class PickerModel {
                 connected = try await PickerSession.connect()
             }
             try Task.checkCancellation()
+            await session?.discardPendingBatch()
             session = connected
             captures = connected.captures
             previews = [:]
@@ -144,6 +145,7 @@ final class PickerModel {
         previewTask?.cancel()
         connectionTask = Task {
             await previewTask?.value
+            await session?.discardPendingBatch()
             session = nil
             captures = []
             previews = [:]
@@ -193,6 +195,7 @@ final class PickerModel {
         await previewTask?.value
         await transferTask?.value
         await connectionTask?.value
+        await session?.discardPendingBatch()
         previewTask?.cancel()
         await previewTask?.value
         if let connection {
@@ -268,7 +271,7 @@ final class PickerModel {
             do {
                 let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("GRImport/Imports")
-                let batch = try await session.stage(captureIDs: ids, format: format, into: root, onProgress: { done, count in
+                let batch = try await session.stage(captureIDs: ids, format: format, into: root, resumeInterrupted: true, onProgress: { done, count in
                     await MainActor.run {
                         self.progress = done
                         self.total = count
@@ -305,12 +308,14 @@ final class PickerModel {
             } catch where Task.isCancelled {
                 // The interrupted batch is removed by the session.
             } catch {
-                if let networkError = error as? URLError, [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains(networkError.code) {
+                if await session.hasPendingBatch {
+                    self.error = "Camera connection interrupted. Reconnect its Wi-Fi and select Continue to Lightroom to resume the remaining originals."
+                } else if let networkError = error as? URLError, [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains(networkError.code) {
                     self.error = "Camera connection interrupted. Reconnect its Wi-Fi and try again."
                 } else {
                     self.error = error.localizedDescription
+                    startPreviews()
                 }
-                startPreviews()
             }
         }
     }
@@ -325,6 +330,10 @@ struct PickerView: View {
     @Bindable var model: PickerModel
     private let columns = [GridItem(.adaptive(minimum: 144), spacing: 12)]
     @State private var showConnection = false
+    @State private var tileFrames: [String: CGRect] = [:]
+    @State private var swipe: SwipeSelection?
+    @GestureState private var isSwiping = false
+    private let gridSpace = "camera-thumbnail-grid"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -358,6 +367,8 @@ struct PickerView: View {
                         }
                     }
                     .padding(16)
+                    .coordinateSpace(name: gridSpace)
+                    .onPreferenceChange(ThumbnailFrames.self) { tileFrames = $0 }
                 }
                 .disabled(model.staging)
             }
@@ -367,6 +378,10 @@ struct PickerView: View {
         .sheet(isPresented: $showConnection) {
             ConnectionPanel(model: model)
         }
+        .onChange(of: isSwiping) { _, active in
+            if !active { swipe = nil }
+        }
+        .onChange(of: model.format) { _, _ in swipe = nil }
     }
 
     private var header: some View {
@@ -439,8 +454,32 @@ struct PickerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: ThumbnailFrames.self, value: [capture.id: geometry.frame(in: .named(gridSpace))])
+            }
+        }
+        .highPriorityGesture(selectionDrag(startingAt: capture.id))
         .accessibilityLabel("\(capture.name), \(capture.storage == .card ? "microSD" : "Internal storage")")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func selectionDrag(startingAt id: String) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named(gridSpace))
+            .updating($isSwiping) { _, active, _ in active = true }
+            .onChanged { value in
+                guard !model.staging, !model.loading else { return }
+                if swipe == nil {
+                    swipe = SwipeSelection(startID: id, start: value.startLocation, selection: &model.selected)
+                }
+                swipe?.extend(to: value.location, frames: tileFrames, selection: &model.selected)
+            }
+            .onEnded { value in
+                if !model.staging, !model.loading {
+                    swipe?.extend(to: value.location, frames: tileFrames, selection: &model.selected)
+                }
+                swipe = nil
+            }
     }
 
     private func formattedBytes(_ bytes: Int64) -> String {
@@ -480,6 +519,14 @@ struct PickerView: View {
             }
         }
         .padding(16)
+    }
+}
+
+private struct ThumbnailFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, latest in latest }
     }
 }
 

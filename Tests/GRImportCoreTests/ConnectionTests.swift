@@ -41,10 +41,17 @@ private final class FakeWiFi: CameraWiFiTransport {
     var association: WiFiAssociation = .connected("previous-network")
     var joined: [String] = []
     var joinError: Error?
+    var transientJoinFailures = 0
+    var associationAfterFailure: WiFiAssociation?
     var restored: [WiFiAssociation] = []
     func current() async throws -> WiFiAssociation { association }
     func join(_ credentials: CameraWiFiCredentials, from expected: WiFiAssociation) async throws {
         joined.append(credentials.ssid)
+        if transientJoinFailures > 0 {
+            transientJoinFailures -= 1
+            if let associationAfterFailure { association = associationAfterFailure }
+            throw ConnectionError.manualWiFiRequired
+        }
         if let joinError { throw joinError }
         association = .connected(credentials.ssid)
     }
@@ -136,6 +143,34 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(ble.connected)
     }
 
+    func testAutomaticAssociationRetriesUntilCameraAccessPointAppears() async throws {
+        let ble = FakeBLE()
+        let wifi = FakeWiFi()
+        wifi.transientJoinFailures = 2
+        let connection = RicohConnection(ble: ble, wifi: wifi, probe: { self.identity }, pause: {})
+        try await connection.connect(to: camera, wake: true)
+        XCTAssertEqual(wifi.joined.count, 3)
+        XCTAssertEqual(connection.state, .connected)
+        XCTAssertTrue(ble.connected)
+        XCTAssertEqual(ble.writes.filter { $0.0 == .network }.count, 1)
+        try await connection.disconnect()
+        XCTAssertEqual(wifi.restored, [.connected("previous-network")])
+    }
+
+    func testAutomaticAssociationStopsRetryingIfUserChangesWiFi() async throws {
+        let ble = FakeBLE()
+        let wifi = FakeWiFi()
+        wifi.transientJoinFailures = 2
+        wifi.associationAfterFailure = .connected("another-network")
+        let connection = RicohConnection(ble: ble, wifi: wifi, probe: { self.identity }, pause: {})
+        try await connection.connect(to: camera, wake: true)
+        XCTAssertEqual(wifi.joined.count, 1)
+        XCTAssertEqual(connection.state, .waitingForManualWiFi)
+        XCTAssertEqual(wifi.association, .connected("another-network"))
+        try await connection.disconnect()
+        XCTAssertTrue(wifi.restored.isEmpty)
+    }
+
     func testFailedAutomaticAssociationOffersManualFallbackWithoutDroppingCamera() async throws {
         let ble = FakeBLE()
         let wifi = FakeWiFi()
@@ -143,6 +178,7 @@ final class ConnectionTests: XCTestCase {
         let connection = RicohConnection(ble: ble, wifi: wifi, probe: { self.identity }, pause: {})
         try await connection.connect(to: camera, wake: true)
         XCTAssertEqual(connection.state, .waitingForManualWiFi)
+        XCTAssertEqual(wifi.joined.count, 4)
         XCTAssertEqual(connection.manualWiFiPassphrase(), "synthetic-passphrase")
         XCTAssertEqual(ble.network, 1)
         XCTAssertTrue(ble.connected)

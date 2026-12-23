@@ -161,10 +161,7 @@ public final class RicohConnection {
             if association != .connected(credentials.ssid) {
                 previous = association
                 do {
-                    try await wifi.join(credentials, from: association)
-                    guard try await wifi.current() == .connected(credentials.ssid) else {
-                        throw ConnectionError.manualWiFiRequired
-                    }
+                    try await joinCameraWiFi(credentials, from: association)
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -184,6 +181,27 @@ public final class RicohConnection {
             state = .failed
             throw error
         }
+    }
+
+    private func joinCameraWiFi(_ credentials: CameraWiFiCredentials, from previous: WiFiAssociation) async throws {
+        // The AP can take longer to appear than the first directed scan.
+        // Retry only while the Mac remains on the network we started from.
+        for attempt in 0..<4 {
+            try Task.checkCancellation()
+            let current = try await wifi.current()
+            if current == .connected(credentials.ssid) { return }
+            guard current == previous else { throw ConnectionError.manualWiFiRequired }
+            do {
+                try await wifi.join(credentials, from: previous)
+                if try await wifi.current() == .connected(credentials.ssid) { return }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+            }
+            if attempt < 3 { try await pause() }
+        }
+        throw ConnectionError.manualWiFiRequired
     }
 
     public func manualWiFiPassphrase() -> String? {
