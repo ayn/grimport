@@ -78,3 +78,5 @@ December 23, 2026: ImageIO and the camera metadata fallback were tested against 
 ### Disconnected picker launch
 
 Regression check: with the camera off and the Mac on its normal network, launch the helper from Finder or Lightroom. The picker should immediately offer Connect Camera and Use Current Wi-Fi without reading storage. Connect Camera should start Bluetooth discovery, while Use Current Wi-Fi should explicitly attempt the HTTP connection. Once a camera is connected, an empty storage listing should report that no photos were found.
+
+December 23, 2026: macOS Bluetooth logs showed repeated link encryption failures. After clearing the old pairing on both ends, the camera accepted the BLE connection but rejected discovery of the requested camera information service. The transport had mistakenly used the Bluetooth device-name characteristic UUID in the primary service list. Corrected the service UUID and added a red/green profile regression test. The full 38-test suite passed on the Mac. Physical wake and WLAN association are still under test.

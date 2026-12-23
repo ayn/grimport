@@ -204,3 +204,14 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(ble.connected)
     }
 }
+
+@MainActor
+final class BluetoothProfileTests: XCTestCase {
+    func testDiscoverRequiredPrimaryServices() {
+        XCTAssertEqual(MacBluetoothTransport.serviceUUIDs.map(\.uuidString), [
+            "9A5ED1C5-74CC-4C50-B5B6-66A48E7CCFF1",
+            "4B445988-CAA0-4DD3-941D-37B4F52ACA86",
+            "F37F568F-9071-445D-A938-5441F2E82399",
+        ])
+    }
+}
