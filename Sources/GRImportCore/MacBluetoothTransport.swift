@@ -33,8 +33,8 @@ public final class MacBluetoothTransport: NSObject, RicohBLETransport, @preconcu
         let continuation: CheckedContinuation<Data, Error>
     }
 
-    private let serviceUUIDs = [
-        CBUUID(string: "6FE9D605-3122-4FCE-A0AE-FD9BC08FF879"),
+    static let serviceUUIDs = [
+        CBUUID(string: "9A5ED1C5-74CC-4C50-B5B6-66A48E7CCFF1"),
         CBUUID(string: "4B445988-CAA0-4DD3-941D-37B4F52ACA86"),
         CBUUID(string: "F37F568F-9071-445D-A938-5441F2E82399"),
     ]
@@ -65,7 +65,7 @@ public final class MacBluetoothTransport: NSObject, RicohBLETransport, @preconcu
             central.stopScan()
             scanning = false
         }
-        for device in central.retrieveConnectedPeripherals(withServices: serviceUUIDs) {
+        for device in central.retrieveConnectedPeripherals(withServices: Self.serviceUUIDs) {
             if let name = device.name, Self.isRicohName(name) {
                 remember(device, name: name)
             }
@@ -216,7 +216,7 @@ public final class MacBluetoothTransport: NSObject, RicohBLETransport, @preconcu
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard self.peripheral === peripheral, pending?.operation == .connect else { return }
-        peripheral.discoverServices(serviceUUIDs)
+        peripheral.discoverServices(Self.serviceUUIDs)
     }
 
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -233,14 +233,14 @@ public final class MacBluetoothTransport: NSObject, RicohBLETransport, @preconcu
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard self.peripheral === peripheral, pending?.operation == .connect else { return }
         guard error == nil, let services = peripheral.services,
-              serviceUUIDs.allSatisfy({ uuid in services.contains { $0.uuid == uuid } }) else {
+              Self.serviceUUIDs.allSatisfy({ uuid in services.contains { $0.uuid == uuid } }) else {
             match(.connect, result: .failure(ConnectionError.unsupportedCamera))
             return
         }
-        awaitingServices = Set(serviceUUIDs)
-        for service in services where serviceUUIDs.contains(service.uuid) {
+        awaitingServices = Set(Self.serviceUUIDs)
+        for service in services where Self.serviceUUIDs.contains(service.uuid) {
             let keys: [RicohCharacteristic]
-            switch serviceUUIDs.firstIndex(of: service.uuid) {
+            switch Self.serviceUUIDs.firstIndex(of: service.uuid) {
             case 0: keys = [.model, .serial]
             case 1: keys = [.power, .mode]
             default: keys = [.network, .ssid, .passphrase]

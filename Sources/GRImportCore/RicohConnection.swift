@@ -160,9 +160,18 @@ public final class RicohConnection {
             }
             if association != .connected(credentials.ssid) {
                 previous = association
-                try await wifi.join(credentials, from: association)
-                guard try await wifi.current() == .connected(credentials.ssid) else {
-                    throw ConnectionError.manualWiFiRequired
+                do {
+                    try await wifi.join(credentials, from: association)
+                    guard try await wifi.current() == .connected(credentials.ssid) else {
+                        throw ConnectionError.manualWiFiRequired
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    manualCredentials = credentials
+                    state = .waitingForManualWiFi
+                    return
                 }
             }
             try await verify()

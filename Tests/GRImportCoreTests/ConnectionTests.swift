@@ -40,10 +40,12 @@ private final class FakeBLE: RicohBLETransport {
 private final class FakeWiFi: CameraWiFiTransport {
     var association: WiFiAssociation = .connected("previous-network")
     var joined: [String] = []
+    var joinError: Error?
     var restored: [WiFiAssociation] = []
     func current() async throws -> WiFiAssociation { association }
     func join(_ credentials: CameraWiFiCredentials, from expected: WiFiAssociation) async throws {
         joined.append(credentials.ssid)
+        if let joinError { throw joinError }
         association = .connected(credentials.ssid)
     }
     func restore(_ previous: WiFiAssociation, from expected: WiFiAssociation) async throws {
@@ -134,6 +136,38 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(ble.connected)
     }
 
+    func testFailedAutomaticAssociationOffersManualFallbackWithoutDroppingCamera() async throws {
+        let ble = FakeBLE()
+        let wifi = FakeWiFi()
+        wifi.joinError = ConnectionError.manualWiFiRequired
+        let connection = RicohConnection(ble: ble, wifi: wifi, probe: { self.identity }, pause: {})
+        try await connection.connect(to: camera, wake: true)
+        XCTAssertEqual(connection.state, .waitingForManualWiFi)
+        XCTAssertEqual(connection.manualWiFiPassphrase(), "synthetic-passphrase")
+        XCTAssertEqual(ble.network, 1)
+        XCTAssertTrue(ble.connected)
+        wifi.association = .connected("SYNTHETIC-GR")
+        try await connection.finishManualConnection()
+        XCTAssertEqual(connection.state, .connected)
+        try await connection.disconnect()
+        XCTAssertEqual(wifi.restored, [.connected("previous-network")])
+        XCTAssertFalse(ble.connected)
+    }
+
+    func testCancelledAutomaticAssociationDoesNotOfferManualFallback() async throws {
+        let ble = FakeBLE()
+        let wifi = FakeWiFi()
+        wifi.joinError = CancellationError()
+        let connection = RicohConnection(ble: ble, wifi: wifi, probe: { self.identity }, pause: {})
+        do {
+            try await connection.connect(to: camera, wake: true)
+            XCTFail("Cancellation must propagate")
+        } catch is CancellationError {}
+        XCTAssertNil(connection.manualWiFiPassphrase())
+        XCTAssertFalse(ble.connected)
+        XCTAssertEqual(ble.network, 0)
+    }
+
     func testDoesNotDisableAlreadyActiveCameraAccessPoint() async throws {
         let ble = FakeBLE()
         ble.network = 1
@@ -202,5 +236,16 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(ble.connected)
         try await connection.disconnect()
         XCTAssertFalse(ble.connected)
+    }
+}
+
+@MainActor
+final class BluetoothProfileTests: XCTestCase {
+    func testDiscoverRequiredPrimaryServices() {
+        XCTAssertEqual(MacBluetoothTransport.serviceUUIDs.map(\.uuidString), [
+            "9A5ED1C5-74CC-4C50-B5B6-66A48E7CCFF1",
+            "4B445988-CAA0-4DD3-941D-37B4F52ACA86",
+            "F37F568F-9071-445D-A938-5441F2E82399",
+        ])
     }
 }
