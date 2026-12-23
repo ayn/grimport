@@ -367,6 +367,17 @@ struct PickerView: View {
                         }
                     }
                     .padding(16)
+                    .overlay {
+                        if let rectangle = swipe?.rectangle {
+                            Rectangle()
+                                .fill(Color.accentColor.opacity(0.12))
+                                .overlay { Rectangle().strokeBorder(Color.accentColor, lineWidth: 1) }
+                                .frame(width: max(rectangle.width, 1), height: max(rectangle.height, 1))
+                                .position(x: rectangle.midX, y: rectangle.midY)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .coordinateSpace(name: gridSpace)
                     .onPreferenceChange(ThumbnailFrames.self) { tileFrames = $0 }
                 }
