@@ -107,6 +107,7 @@ final class PickerModel {
                 connected = try await PickerSession.connect()
             }
             try Task.checkCancellation()
+            await session?.discardPendingBatch()
             session = connected
             captures = connected.captures
             previews = [:]
@@ -144,6 +145,7 @@ final class PickerModel {
         previewTask?.cancel()
         connectionTask = Task {
             await previewTask?.value
+            await session?.discardPendingBatch()
             session = nil
             captures = []
             previews = [:]
@@ -193,6 +195,7 @@ final class PickerModel {
         await previewTask?.value
         await transferTask?.value
         await connectionTask?.value
+        await session?.discardPendingBatch()
         previewTask?.cancel()
         await previewTask?.value
         if let connection {
@@ -268,7 +271,7 @@ final class PickerModel {
             do {
                 let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("GRImport/Imports")
-                let batch = try await session.stage(captureIDs: ids, format: format, into: root, onProgress: { done, count in
+                let batch = try await session.stage(captureIDs: ids, format: format, into: root, resumeInterrupted: true, onProgress: { done, count in
                     await MainActor.run {
                         self.progress = done
                         self.total = count
@@ -306,11 +309,15 @@ final class PickerModel {
                 // The interrupted batch is removed by the session.
             } catch {
                 if let networkError = error as? URLError, [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains(networkError.code) {
-                    self.error = "Camera connection interrupted. Reconnect its Wi-Fi and try again."
+                    if await session.hasPendingBatch {
+                        self.error = "Camera connection interrupted. Reconnect its Wi-Fi and select Continue to Lightroom to resume the remaining originals."
+                    } else {
+                        self.error = "Camera connection interrupted. Reconnect its Wi-Fi and try again."
+                    }
                 } else {
                     self.error = error.localizedDescription
+                    startPreviews()
                 }
-                startPreviews()
             }
         }
     }

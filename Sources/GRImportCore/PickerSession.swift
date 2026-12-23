@@ -18,11 +18,32 @@ public struct CameraCapture: Identifiable, Sendable {
 
 /// A read-only snapshot of one connected camera, with thumbnails kept separate
 /// from the originals staged for Lightroom.
-public struct PickerSession: Sendable {
-    public let captures: [CameraCapture]
+public actor PickerSession {
+    public nonisolated let captures: [CameraCapture]
     private let client: CameraClient
     private let identity: CameraIdentity
     private let ensureLink: @Sendable () async throws -> Void
+    private struct Batch: Sendable {
+        let photos: [Photo]
+        let root: URL
+        let staging: URL
+        let destination: URL
+        var receipts: [TransferReceipt] = []
+    }
+    private var pending: Batch?
+    private var staging = false
+
+    private init(captures: [CameraCapture], client: CameraClient, identity: CameraIdentity,
+                 ensureLink: @escaping @Sendable () async throws -> Void) {
+        self.captures = captures
+        self.client = client
+        self.identity = identity
+        self.ensureLink = ensureLink
+    }
+
+    deinit {
+        if let pending { try? FileManager.default.removeItem(at: pending.staging) }
+    }
 
     public static func connect(client: CameraClient = CameraClient()) async throws -> PickerSession {
         try await connect(client: client, expectedIdentity: nil)
@@ -81,38 +102,77 @@ public struct PickerSession: Sendable {
     }
 
     public func stage(captureIDs: Set<String>, format: LiveSelection.Format, into root: URL,
+                      resumeInterrupted: Bool = false,
                       onProgress: @Sendable (Int, Int) async -> Void = { _, _ in },
                       onFileProgress: @escaping @Sendable (Int, Int64, Int64?) -> Void = { _, _, _ in },
                       onRetry: @Sendable (Int) async -> Void = { _ in }) async throws -> URL {
+        guard !staging else { throw ConnectionError.connectionInProgress }
+        staging = true
+        defer { staging = false }
         let selected = captures.filter { captureIDs.contains($0.id) }
         guard !selected.isEmpty, selected.count == captureIDs.count else { throw CameraError.invalidResponse }
         let photos = selected.flatMap { $0.originals(format: format) }
         guard !photos.isEmpty else { throw CameraError.invalidResponse }
-        try await checkCamera()
         let manager = FileManager.default
-        try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let batchID = UUID().uuidString
-        let staging = root.appendingPathComponent(".\(batchID).partial")
-        let destination = root.appendingPathComponent(batchID)
-        try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? manager.removeItem(at: staging) }
-        for (index, photo) in photos.enumerated() {
-            try Task.checkCancellation()
-            let folder = staging.appendingPathComponent(photo.storage.rawValue)
-                .appendingPathComponent("DCIM").appendingPathComponent(photo.directory)
-            try await transfer(photo, into: folder, onProgress: { received, expected in
-                onFileProgress(index, received, expected)
-            }, onRetry: { await onRetry(index) })
-            await onProgress(index + 1, photos.count)
+        if let pending, !resumeInterrupted || pending.photos != photos || pending.root != root {
+            removePendingBatch()
         }
-        try Task.checkCancellation()
-        try manager.moveItem(at: staging, to: destination)
-        return destination
+        do {
+            try await checkCamera()
+            if pending == nil {
+                try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let batchID = UUID().uuidString
+                let folder = root.appendingPathComponent(".\(batchID).partial")
+                try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                pending = Batch(photos: photos, root: root, staging: folder, destination: root.appendingPathComponent(batchID))
+            }
+            guard let batch = pending else { throw CameraError.invalidResponse }
+            // Previously completed originals stay private and must still be present.
+            for receipt in batch.receipts {
+                let attributes = try manager.attributesOfItem(atPath: receipt.file.path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular,
+                      (attributes[.size] as? NSNumber)?.int64Value == receipt.bytes else {
+                    throw CameraError.incompleteDownload
+                }
+            }
+            await onProgress(batch.receipts.count, photos.count)
+            for (index, photo) in photos.enumerated().dropFirst(batch.receipts.count) {
+                try Task.checkCancellation()
+                let folder = batch.staging.appendingPathComponent(photo.storage.rawValue)
+                    .appendingPathComponent("DCIM").appendingPathComponent(photo.directory)
+                let receipt = try await transfer(photo, into: folder, onProgress: { received, expected in
+                    onFileProgress(index, received, expected)
+                }, onRetry: { await onRetry(index) })
+                pending?.receipts.append(receipt)
+                await onProgress(index + 1, photos.count)
+            }
+            try Task.checkCancellation()
+            try await checkCamera()
+            try Task.checkCancellation()
+            try manager.moveItem(at: batch.staging, to: batch.destination)
+            pending = nil
+            return batch.destination
+        } catch {
+            if !resumeInterrupted || Task.isCancelled || !Self.isResumable(error) { removePendingBatch() }
+            throw error
+        }
+    }
+
+    public var hasPendingBatch: Bool { pending != nil }
+
+    public func discardPendingBatch() {
+        guard !staging else { return }
+        removePendingBatch()
+    }
+
+    private func removePendingBatch() {
+        if let pending { try? FileManager.default.removeItem(at: pending.staging) }
+        pending = nil
     }
 
     private func transfer(_ photo: Photo, into folder: URL,
                           onProgress: @escaping @Sendable (Int64, Int64?) -> Void,
-                          onRetry: @Sendable () async -> Void) async throws {
+                          onRetry: @Sendable () async -> Void) async throws -> TransferReceipt {
         for attempt in 0..<3 {
             try Task.checkCancellation()
             var receipt: TransferReceipt?
@@ -120,20 +180,28 @@ public struct PickerSession: Sendable {
                 try await checkCamera()
                 receipt = try await client.download(photo, into: folder, onProgress: onProgress)
                 try await checkCamera()
-                return
-            } catch let error as URLError where attempt < 2 && Self.isRetryable(error) {
+                guard let receipt else { throw CameraError.incompleteDownload }
+                return receipt
+            } catch {
                 // The camera may have disconnected during the post-transfer
                 // identity check. Remove only this staged copy before retrying.
                 if let receipt { try FileManager.default.removeItem(at: receipt.file) }
+                guard attempt < 2, let networkError = error as? URLError, Self.isRetryable(networkError) else { throw error }
                 try Task.checkCancellation()
                 await onRetry()
                 try await Task.sleep(for: .seconds(attempt + 1))
             }
         }
+        throw CameraError.incompleteDownload
     }
 
     private static func isRetryable(_ error: URLError) -> Bool {
-        [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost].contains(error.code)
+        [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains(error.code)
+    }
+
+    private static func isResumable(_ error: Error) -> Bool {
+        if let network = error as? URLError { return isRetryable(network) }
+        return false
     }
 
     private func checkCamera() async throws {

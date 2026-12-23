@@ -216,6 +216,79 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).count, 1)
     }
 
+    @MainActor
+    func testPickerResumesOnlyRemainingOriginalAfterInterruptedBatch() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResumeStageCamera.self]
+        ResumeStageCamera.reset()
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        let ids = Set(session.captures.map(\.id))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await session.stage(captureIDs: ids, format: .raw, into: root, resumeInterrupted: true)
+            XCTFail("The second original must fail")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .networkConnectionLost)
+        }
+        let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertTrue(entries.allSatisfy { $0.hasPrefix(".") && $0.hasSuffix(".partial") })
+        let completedBeforeRetry = ResumeStageCamera.originalRequests
+        XCTAssertEqual(completedBeforeRetry, 4)
+        ResumeStageCamera.recover()
+        let final = try await session.stage(captureIDs: ids, format: .raw, into: root, resumeInterrupted: true)
+        XCTAssertEqual(ResumeStageCamera.originalRequests, completedBeforeRetry + 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [final.lastPathComponent])
+        for name in ["R0000001.DNG", "R0000002.DNG"] {
+            XCTAssertEqual(try Data(contentsOf: final.appendingPathComponent("sd1/DCIM/100RICOH/" + name)), MockCamera.raw)
+        }
+    }
+
+    @MainActor
+    func testPickerChangedSelectionDiscardsOldPartialBatch() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResumeStageCamera.self]
+        ResumeStageCamera.reset()
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        let ids = Set(session.captures.map(\.id))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await session.stage(captureIDs: ids, format: .raw, into: root, resumeInterrupted: true)
+            XCTFail("The second original must fail")
+        } catch is URLError {}
+        let first = try XCTUnwrap(session.captures.first)
+        ResumeStageCamera.recover()
+        let final = try await session.stage(captureIDs: [first.id], format: .raw, into: root, resumeInterrupted: true)
+        XCTAssertEqual(ResumeStageCamera.originalRequests, 5)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [final.lastPathComponent])
+        let originals = try FileManager.default.subpathsOfDirectory(atPath: final.path).filter { $0.hasSuffix(".DNG") }
+        XCTAssertEqual(originals.count, 1)
+    }
+
+    @MainActor
+    func testPickerDoesNotResumeBatchAgainstDifferentCamera() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResumeStageCamera.self]
+        ResumeStageCamera.reset()
+        let session = try await PickerSession.connect(client: CameraClient(configuration: configuration))
+        let ids = Set(session.captures.map(\.id))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await session.stage(captureIDs: ids, format: .raw, into: root, resumeInterrupted: true)
+            XCTFail("The second original must fail")
+        } catch is URLError {}
+        ResumeStageCamera.switchCamera()
+        do {
+            _ = try await session.stage(captureIDs: ids, format: .raw, into: root, resumeInterrupted: true)
+            XCTFail("A different camera must fail identity verification")
+        } catch CameraError.cameraChanged {}
+        XCTAssertEqual(ResumeStageCamera.originalRequests, 4)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
     func testListingSeparatesStorageAndRejectsUnsafePaths() throws {
         let listing = Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000001.JPG"]}]}"#.utf8)
         let internalFiles = try CameraClient.parseListing(listing, storage: .internalMemory)
@@ -456,4 +529,35 @@ private final class RetryStageCamera: MockCamera, @unchecked Sendable {
 
     override func originalRequested() { Self.lock.withLock { Self.count += 1 } }
     override func failOriginalRequest() -> Bool { Self.lock.withLock { Self.count == 1 } }
+}
+
+
+private final class ResumeStageCamera: MockCamera, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var count = 0
+    nonisolated(unsafe) private static var interrupted = true
+    nonisolated(unsafe) private static var changed = false
+
+    static func reset() { lock.withLock { count = 0; interrupted = true; changed = false } }
+    static func recover() { lock.withLock { interrupted = false } }
+    static func switchCamera() { lock.withLock { changed = true; interrupted = false } }
+    static var originalRequests: Int { lock.withLock { count } }
+
+    override func listing(_ url: URL) -> Data {
+        if url.query == "storage=in" { return Data(#"{"dirs":[]}"#.utf8) }
+        return Data(#"{"dirs":[{"name":"100RICOH","files":["R0000001.DNG","R0000002.DNG"]}]}"#.utf8)
+    }
+
+    override func metadata(_ url: URL) -> Data? {
+        url.path.hasSuffix("/info") ? Data(#"{"errCode":200,"size":12}"#.utf8) : nil
+    }
+
+    override func properties() -> Data {
+        Self.lock.withLock {
+            Self.changed ? Data(#"{"errCode":200,"model":"RICOH GR IV","serialNo":"SYNTHETIC-B"}"#.utf8) : super.properties()
+        }
+    }
+
+    override func originalRequested() { Self.lock.withLock { Self.count += 1 } }
+    override func failOriginalRequest() -> Bool { Self.lock.withLock { Self.interrupted && Self.count > 1 } }
 }
