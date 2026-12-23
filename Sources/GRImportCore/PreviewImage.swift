@@ -4,7 +4,13 @@ import Foundation
 import ImageIO
 
 public enum PreviewImage {
-    private static let context = CIContext()
+    // Apple documents CIContext as immutable and safe to reuse across threads.
+    // Older macOS SDKs do not annotate it as Sendable.
+    private struct SharedContext: @unchecked Sendable {
+        let value = CIContext()
+    }
+
+    private static let context = SharedContext()
 
     static func hasEmbeddedOrientation(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
@@ -32,6 +38,6 @@ public enum PreviewImage {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         guard embedded == nil, let orientation = fallbackOrientation, (2...8).contains(orientation) else { return image }
         let oriented = CIImage(cgImage: image).oriented(forExifOrientation: Int32(orientation))
-        return context.createCGImage(oriented, from: oriented.extent)
+        return context.value.createCGImage(oriented, from: oriented.extent)
     }
 }
