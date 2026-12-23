@@ -325,6 +325,10 @@ struct PickerView: View {
     @Bindable var model: PickerModel
     private let columns = [GridItem(.adaptive(minimum: 144), spacing: 12)]
     @State private var showConnection = false
+    @State private var tileFrames: [String: CGRect] = [:]
+    @State private var swipe: SwipeSelection?
+    @GestureState private var isSwiping = false
+    private let gridSpace = "camera-thumbnail-grid"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -358,6 +362,8 @@ struct PickerView: View {
                         }
                     }
                     .padding(16)
+                    .coordinateSpace(name: gridSpace)
+                    .onPreferenceChange(ThumbnailFrames.self) { tileFrames = $0 }
                 }
                 .disabled(model.staging)
             }
@@ -367,6 +373,10 @@ struct PickerView: View {
         .sheet(isPresented: $showConnection) {
             ConnectionPanel(model: model)
         }
+        .onChange(of: isSwiping) { _, active in
+            if !active { swipe = nil }
+        }
+        .onChange(of: model.format) { _, _ in swipe = nil }
     }
 
     private var header: some View {
@@ -439,8 +449,32 @@ struct PickerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: ThumbnailFrames.self, value: [capture.id: geometry.frame(in: .named(gridSpace))])
+            }
+        }
+        .highPriorityGesture(selectionDrag(startingAt: capture.id))
         .accessibilityLabel("\(capture.name), \(capture.storage == .card ? "microSD" : "Internal storage")")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func selectionDrag(startingAt id: String) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named(gridSpace))
+            .updating($isSwiping) { _, active, _ in active = true }
+            .onChanged { value in
+                guard !model.staging, !model.loading else { return }
+                if swipe == nil {
+                    swipe = SwipeSelection(startID: id, start: value.startLocation, selection: &model.selected)
+                }
+                swipe?.extend(to: value.location, frames: tileFrames, selection: &model.selected)
+            }
+            .onEnded { value in
+                if !model.staging, !model.loading {
+                    swipe?.extend(to: value.location, frames: tileFrames, selection: &model.selected)
+                }
+                swipe = nil
+            }
     }
 
     private func formattedBytes(_ bytes: Int64) -> String {
@@ -480,6 +514,14 @@ struct PickerView: View {
             }
         }
         .padding(16)
+    }
+}
+
+private struct ThumbnailFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, latest in latest }
     }
 }
 
